@@ -55,6 +55,10 @@ static void check(int ok, const char *what)
     }
 }
 static uint32_t sent;
+static uint32_t diag_mac_read(uint32_t r)
+{
+    return r == FM1_WIFI_WCID_ATTR(1) ? 0x307u : 0u;
+}
 static int count_tx(const uint8_t *frame, uint32_t len, uint32_t wcid, uint32_t ack)
 {
     (void)frame, (void)len, (void)wcid, (void)ack;
@@ -147,11 +151,14 @@ static void tkip_lifecycle(void)
     memset(wl.sta.ptk.kek, 0x5Au, sizeof wl.sta.ptk.kek);
     memset(wl.sta.gtk, 0x5Au, sizeof wl.sta.gtk);
     wl.sta.gtk_present = 1;
+    wl.sta.tkip_diag = WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_GTK_EVER_ACCEPTED;
     wl.joined = 1;
     wc.sta.group = 0;
     wc_fail(WCF_HS);
     check(!wl.sta.ptk.kck[0] && !wl.sta.ptk.kek[0] && !wl.sta.gtk[0] && !wl.sta.gtk_present,
           "manager failure clears attached session keys");
+    check((wl.sta.tkip_diag & (WIFI_STA_GTK_EVER_ACCEPTED | WIFI_STA_GTK_EVER_FAILED)) == WIFI_STA_GTK_EVER_ACCEPTED,
+          "manager clearing preserves categorical GTK history");
     wl.joined = 0;
 }
 
@@ -167,6 +174,20 @@ static void air_diag_counters(void)
     check(d.tx_ack_now == 7u && d.tx_rety_now == 2u && d.tx_lost_now == 3u && d.rx_over_now == 4u,
           "ACK, retried ACK, exhausted retries and RX overflow retain their fields");
     check(!fm1_fake_ok && !fm1_fake_rty && !fm1_fake_fail && !fm1_fake_rx_over, "the explicit read clears the hardware counters");
+    check(!d.ptk_bytes && !d.gtk_bytes, "initialized TKIP primitives are not reported as live PTK/GTK");
+    wifi_sta_set_test_mac_rd(diag_mac_read);
+    check(plat_wifi_tkip_diag(&d) && d.pair_attr == 0x307u,
+          "the complete WCID attribute retains BSS and cipher-select evidence");
+    wifi_sta_set_test_mac_rd(0);
+    wc.sta.tkip_diag = WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK;
+    wc.sta.gtk_present = 1;
+    check(plat_wifi_tkip_diag(&d) && d.ptk_bytes == 64u && d.gtk_bytes == 32u,
+          "only present PTK/GTK report their primitive byte sizes");
+    wc.sta.state = WIFI_STA_STATE_FAILED;
+    wc.sta.gtk_present = 0;
+    check(plat_wifi_tkip_diag(&d) && !d.ptk_bytes && !d.gtk_bytes,
+          "a failed negotiation reports no active PTK or GTK");
+    wc.sta.tkip_diag = 0;
     memset(&d, 0, sizeof d);
     check(plat_wifi_tkip_diag(&d) && d.mac_delta && !d.tx_ack_now && !d.tx_rety_now && !d.tx_lost_now &&
           !d.rx_over_now, "a later window is zero, not a fabricated cumulative total");
@@ -181,6 +202,50 @@ static void air_diag_counters(void)
     check(plat_wifi_tkip_diag(&d) && d.mac_delta && d.tx_lost_now == 5u && !fm1_fake_fail,
           "an immediate failed-handshake read preserves the attempt's failed transmissions");
     fm1_fake_ok = 0;
+    wc.st = WC_LINK;
+    wl.on = 1;
+    wl.t_heard = ms - 350u;
+    wl.n_rx = 9u;
+    wl.n_tx = 2u;
+    wl.arp.data = 6u;
+    wl.arp.protected = 4u;
+    wl.arp.kept = 3u;
+    fm1_fake_ok = 1u;
+    fm1_fake_fail = 6u;
+    wl.n_tx_protected = 1u;
+    check(plat_wifi_tkip_diag(&d) && d.mac_delta && d.tx_ack_now == 1u && d.tx_lost_now == 6u &&
+          d.link_on && d.link_age_ms == 350u && d.link_rx == 9u && d.link_tx == 2u && d.link_protected_tx == 1u &&
+          d.data_rx == 6u && d.protected_rx == 4u && d.kept_rx == 3u,
+          "handoff reports M4/early-link ACKs and categorical traffic without packet contents");
+    wc.st = WC_UP;
+    fm1_fake_ok = 4u;
+    check(plat_wifi_tkip_diag(&d) && d.mac_delta && d.tx_ack_now == 4u && !fm1_fake_ok,
+          "the wider pre-DHCP window captures M4 acknowledgement after the 300ms LINK state");
+    wl.ip.ip = 0x01020304u;
+    fm1_fake_ok = 8u;
+    check(plat_wifi_tkip_diag(&d) && !d.mac_delta && fm1_fake_ok == 8u,
+          "post-address diagnostics leave the ordinary joined-link counters alone");
+    wl.ip.ip = 0;
+    oq.on = 1;
+    check(plat_wifi_tkip_diag(&d) && !d.mac_delta && fm1_fake_ok == 8u,
+          "pre-DHCP diagnostics never steal an active quality window");
+    oq.on = 0;
+    wl.on = 0;
+    wl.lost = 1;
+    wl.lost_kind = 0xC0u;
+    wl.lost_reason = 2u;
+    wc.st = WC_FAIL;
+    check(plat_wifi_tkip_diag(&d) && d.link_lost && d.link_kind == 0xC0u && d.link_reason == 2u &&
+          d.link_tx == 2u && d.link_rx == 9u && d.protected_rx == 4u,
+          "an explicit AP departure and its reason remain distinct after key cleanup");
+    wl.lost = 0;
+    wl.lost_kind = 0;
+    wl.lost_reason = 0;
+    wl.t_heard = 0;
+    wl.n_rx = wl.n_tx = 0;
+    memset(&wl.arp, 0, sizeof wl.arp);
+    fm1_fake_ok = 0;
+    memset(&wl.sta, 0, sizeof wl.sta);
     wc.st = WC_OFF;
 }
 
@@ -271,12 +336,26 @@ int main(void)
         run(5u);
         check(wc.st == WC_LINK && said_n == 32u + 99u && said[32 + 5] == 3 && said[32 + 6] == 0x0A && said[32 + 16] == 3,
               "Message 3 again before DHCP: Message 4 again");
+        fm1_fake_ok = 1;
+        fm1_fake_rty = fm1_fake_fail = fm1_fake_rx_over = 0;
         run(WC_LINK_MS);
-        check(wc.st == WC_UP && wl.on, "then DHCP");
+        check(wc.st == WC_UP && wl.on && wl.n_tx == 1u && wl.n_tx_protected == 1u,
+              "then DHCP, with its first protected data transmission counted");
+        check(wl.m4_valid && wl.m4_ack == 1u && !wl.m4_rety && !wl.m4_lost && !wl.m4_over,
+              "M4 acknowledgement is retained before the DHCP tuning sampler clears the counters");
         said_n = 0;
         m3_again(4);
         run(5u);
         check(said_n == 32u + 99u && said[32 + 16] == 4, "Message 3 again during DHCP: Message 4 again");
+        {
+            uint8_t dea[26] = {0xC0u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                               0, 0, 0, 0, 0, 0, 0, 0, 2, 0};
+            memcpy(dea + 4, m, 6);
+            memcpy(dea + 10, ap, 6);
+            wl_rx(dea, sizeof dea, -50, 0);
+            check(wl.lost && wl.lost_kind == 0xC0u && wl.lost_reason == 2u,
+                  "an AP deauthentication retains its management type and standard reason code");
+        }
         fm1_fake_rx = 0, fm1_fake_tx = count_tx;
     }
 

@@ -333,7 +333,7 @@ static void t_handshake_flow(void)
         printf("FAIL HW WCID IV reg\n");
     }
     checks++;
-    if (get_mac_reg(0x7000u) != (4u << 4)) {    /* Shared key mode = AES-CCMP for key 1 */
+    if (get_mac_reg(0x7000u) != 0xFFFFFFFFu) {   /* a STA never reads-modifies-writes shared mode for CCMP pairwise keys */
         fails++;
         printf("FAIL HW Shared key mode reg\n");
     }

@@ -57,6 +57,8 @@ int wifi_sta_set_security(struct wifi_sta *sta, const uint8_t *rsn_ie, uint32_t 
     sta->pairwise = pairwise;
     sta->group = group;
     sta->mic_version = pairwise == WN_CIPHER_TKIP ? 1u : 2u;
+    sta->tkip_gtk_stage = 0;
+    sta->tkip_gtk_wrapped = sta->tkip_gtk_unwrapped = 0;
     sta->gtk_ver = 0;
     sta->gtk_present = 0;
     sta->gtk_id = 0;
@@ -112,7 +114,15 @@ static void wt_derive64(struct wifi_sta *sta)
     wc_wipe(ptk, sizeof ptk);
 }
 
-static int wt_gtk(const struct wifi_sta *sta, const uint8_t *data, uint32_t n, int pairwise,
+static int wt_gtk_bad(struct wifi_sta *sta, uint32_t stage, uint8_t plain[WIFI_STA_EAPOL_MAX], uint8_t key[32])
+{
+    sta->tkip_gtk_stage = (uint8_t)stage;
+    wc_wipe(key, 32u);
+    wc_wipe(plain, WIFI_STA_EAPOL_MAX);
+    return -1;
+}
+
+static int wt_gtk(struct wifi_sta *sta, const uint8_t *data, uint32_t n, int pairwise,
                   uint8_t gtk[32], uint8_t *key_id)
 {
     uint8_t plain[WIFI_STA_EAPOL_MAX], key[32];
@@ -120,41 +130,56 @@ static int wt_gtk(const struct wifi_sta *sta, const uint8_t *data, uint32_t n, i
     memset(plain, 0, sizeof plain);
     memset(key, 0, sizeof key);
     memset(gtk, 0, 32u);
+    sta->tkip_gtk_stage = 0;
+    sta->tkip_gtk_wrapped = n;
+    sta->tkip_gtk_unwrapped = 0;
     if (!data || !key_id || !n || n > sizeof plain)
-        return -1;
+        return wt_gtk_bad(sta, WIFI_STA_GTK_UNWRAP_LENGTH, plain, key);
     if (sta->mic_version == 1u) {
         if (!wc_rsn_key_data(data - 50u, sta->ptk.kek, data, n, plain))
-            return -1;
+            return wt_gtk_bad(sta, WIFI_STA_GTK_UNWRAP_RETURN, plain, key);
     } else {
-        if (n < 24u || n % 8u || !wc_aes_unwrap(sta->ptk.kek, data, n, plain)) {
-            return -1;
-        }
+        if (n < 24u || n % 8u)
+            return wt_gtk_bad(sta, WIFI_STA_GTK_UNWRAP_LENGTH, plain, key);
+        if (!wc_aes_unwrap(sta->ptk.kek, data, n, plain))
+            return wt_gtk_bad(sta, WIFI_STA_GTK_UNWRAP_RETURN, plain, key);
         n -= 8u;
     }
+    sta->tkip_gtk_unwrapped = n;
     if (pairwise) {
-        if (n < sta->ap_rsn_len || memcmp(plain, sta->ap_rsn, sta->ap_rsn_len)) {
-            goto bad;
-        }
+        if (n < sta->ap_rsn_len)
+            return wt_gtk_bad(sta, WIFI_STA_GTK_AP_IE_LENGTH, plain, key);
+        if (memcmp(plain, sta->ap_rsn, sta->ap_rsn_len))
+            return wt_gtk_bad(sta, WIFI_STA_GTK_AP_IE_MISMATCH, plain, key);
         o = sta->ap_rsn_len;
     }
     while (o < n) {
-        if (n - o <= 7u) {
+        if (n - o <= 7u && plain[o] == 0xDDu && (n - o == 1u || plain[o + 1u] == 0u)) {
             for (i = o; i < n; i++)
-                if (plain[i])
-                    goto bad;
+                if (plain[i] != (i == o ? 0xDDu : 0u))
+                    return wt_gtk_bad(sta, WIFI_STA_GTK_PADDING, plain, key);
             o = n;
             break;
         }
+        if (n - o <= 7u && !plain[o]) {
+            for (i = o; i < n && !plain[i]; i++)
+                ;
+            if (i == n) {
+                o = n;
+                break;
+            }
+            return wt_gtk_bad(sta, WIFI_STA_GTK_PADDING, plain, key);
+        }
         if (n - o < 2u)
-            goto bad;
+            return wt_gtk_bad(sta, WIFI_STA_GTK_KDE_INCOMPLETE, plain, key);
         i = plain[o + 1u];
         if (i > n - o - 2u)
-            goto bad;
+            return wt_gtk_bad(sta, WIFI_STA_GTK_KDE_INCOMPLETE, plain, key);
         if (!found && i == (sta->group == WN_CIPHER_TKIP ? 38u : 22u) && plain[o] == 0xDDu &&
             !memcmp(plain + o + 2u, "\0\17\254\1", 4u)) {
             uint32_t id = plain[o + 6u] & 3u;
             if (id < 1u || id > 3u || (plain[o + 6u] & 0xF8u))
-                goto bad;
+                return wt_gtk_bad(sta, WIFI_STA_GTK_KDE_FLAGS, plain, key);
             memcpy(key, plain + o + 8u, sta->group == WN_CIPHER_TKIP ? 32u : 16u);
             *key_id = (uint8_t)id;
             found = 1u;
@@ -162,15 +187,11 @@ static int wt_gtk(const struct wifi_sta *sta, const uint8_t *data, uint32_t n, i
         o += 2u + i;
     }
     if (!found)
-        goto bad;
+        return wt_gtk_bad(sta, WIFI_STA_GTK_KDE_MISSING, plain, key);
     memcpy(gtk, key, 32u);
     wc_wipe(key, sizeof key);
     wc_wipe(plain, sizeof plain);
     return 0;
-bad:
-    wc_wipe(key, sizeof key);
-    wc_wipe(plain, sizeof plain);
-    return -1;
 }
 
 static void wt_install_group(const struct wifi_sta *sta)
@@ -183,9 +204,9 @@ static void wt_install_group(const struct wifi_sta *sta)
     memcpy(group, sta->gtk, 16u);
     memcpy(group + 16u, sta->gtk + 24u, 8u);
     memcpy(group + 24u, sta->gtk + 16u, 8u);
-    fm1_wifi_key_wr32(FM1_WIFI_SKEY(sta->gtk_id), group);
     mode = fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) & ~(0xFu << (4u * sta->gtk_id));
-    mode |= FM1_WIFI_CIPHER_TKIP << (4u * sta->gtk_id);
+    mode |= FM1_WIFI_HW_CIPHER_TKIP << (4u * sta->gtk_id);
+    fm1_wifi_key_wr32(FM1_WIFI_SKEY(sta->gtk_id), group);
     fm1_wifi_mac_wr(FM1_WIFI_SKEY_MODE, mode);
     fm1_wifi_mac_wr(FM1_WIFI_SIV(sta->gtk_id), 0x20000001u | (uint32_t)sta->gtk_id << 30u);
     fm1_wifi_mac_wr(FM1_WIFI_SEIV(sta->gtk_id), 0u);
@@ -197,13 +218,15 @@ static void wt_install_pair(const struct wifi_sta *sta)
     uint8_t pair[32];
     memset(pair, 0, sizeof pair);
     memcpy(pair, sta->ptk.tk, 16u);
-    memcpy(pair + 16u, sta->ptk.tk + 24u, 8u);
-    memcpy(pair + 24u, sta->ptk.tk + 16u, 8u);
+    /* WPAInstallPairwiseKey passes the TKIP PTK's TX MIC, then RX MIC: pTxMic=Key[16], pRxMic=Key[24].
+     * AsicAddPairwiseKeyEntry writes TK/TX-MIC/RX-MIC; unlike shared-table installation, no argument reversal. */
+    memcpy(pair + 16u, sta->ptk.tk + 16u, 8u);
+    memcpy(pair + 24u, sta->ptk.tk + 24u, 8u);
     fm1_wifi_addr_wr(FM1_WIFI_WCID_ADDR(1), sta->bssid, 0u);
     fm1_wifi_key_wr32(FM1_WIFI_PKEY(1), pair);
-    fm1_wifi_mac_wr(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_CIPHER_TKIP << 1 | 1u);
+    fm1_wifi_mac_wr(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_HW_CIPHER_TKIP << 1 | 1u);
     fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1), 0x20000001u);
-    fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1) + 4u, 0u);
+    fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1) + 4u, 0);
     wc_wipe(pair, sizeof pair);
 }
 
@@ -229,6 +252,8 @@ static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t 
     out[1] = 3u;
     wt_w16(out + 2u, n - 4u);
     out[4] = 2u;
+    /* CSTA_SyncSysMacEntryFromKey uses the TKIP descriptor length; M2 remains accepted and unchanged. */
+    wt_w16(out + 7u, second ? 0u : 16u);
     wt_w16(out + 5u, info);
     memcpy(out + 9u, in + 9u, 8u);
     if (second) {
@@ -246,6 +271,7 @@ static int wt_fail(struct wifi_sta *sta)
     sta->gtk_present = 0;
     sta->gtk_id = 0;
     sta->state = WIFI_STA_STATE_FAILED;
+    sta->tkip_diag |= WIFI_STA_DIAG_FAILED | WIFI_STA_GTK_EVER_FAILED;
     return -1;
 }
 
@@ -345,6 +371,7 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
             return wt_bad(sta, WT_BAD_MIC);
         if (wt_gtk(sta, pkt + 99u, data_len, 1, gtk, &id))
             return wt_bad(sta, WT_BAD_GTK);
+        sta->tkip_diag |= WIFI_STA_GTK_EVER_ACCEPTED;
         changed = id != sta->gtk_id || memcmp(gtk, sta->gtk, sizeof gtk);
         if (retransmitted && changed)
             return wt_bad(sta, WT_BAD_M3);
@@ -365,6 +392,14 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
         if (!retransmitted) {
             wifi_sta_tkip_install_hw_keys(sta);
             sta->tkip_diag |= WIFI_STA_DIAG_INSTALLED;
+            if ((fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) &&
+                 (sta->pairwise == WN_CIPHER_TKIP
+                      ? ((fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) >> 1u) & 7u) == FM1_WIFI_HW_CIPHER_TKIP
+                      : ((fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) >> 1u) & 7u) == FM1_WIFI_CIPHER_CCMP)))
+                sta->tkip_diag |= WIFI_STA_DIAG_PAIR_HW;
+            if (((fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) >> (4u * sta->gtk_id)) & 0xFu) ==
+                (sta->group == WN_CIPHER_TKIP ? (uint32_t)FM1_WIFI_HW_CIPHER_TKIP : (uint32_t)FM1_WIFI_CIPHER_CCMP))
+                sta->tkip_diag |= WIFI_STA_DIAG_GROUP_HW;
             sta->state = WIFI_STA_STATE_CONNECTED;
         }
         wc_wipe(gtk, sizeof gtk);

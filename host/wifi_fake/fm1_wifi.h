@@ -26,13 +26,15 @@
 #define FM1_WIFI_CIPHER_CCMP 4u
 #define FM1_WIFI_SIV(i) FM1_WIFI_IVEIV((i) + (4u - (i) % 4u))
 #define FM1_WIFI_SEIV(i) (FM1_WIFI_SIV(i) + 4u)
-#define FM1_WIFI_CIPHER_TKIP 2u
+#define FM1_WIFI_HW_CIPHER_TKIP 3u
 
+static uint32_t (*fm1_fake_mac_rd_fn)(uint32_t r);
 static void (*fm1_fake_mac_wr)(uint32_t r, uint32_t v);
 static int (*fm1_fake_tx)(const uint8_t *frame, uint32_t len, uint32_t wcid, uint32_t ack);
 static int32_t (*fm1_fake_rx)(uint32_t *buf, uint32_t max);
 static uint32_t fm1_fake_ch = 1, fm1_fake_up, fm1_fake_skey_mode;
 static void wifi_sta_set_test_mac_wr(void (*fn)(uint32_t r, uint32_t v)) { fm1_fake_mac_wr = fn; }   /* (a test's) */
+static void wifi_sta_set_test_mac_rd(uint32_t (*fn)(uint32_t r)) { fm1_fake_mac_rd_fn = fn; }
 
 #define FM1_WIFI_RX_FILTER_STA 0x17F97u
 #define FM1_WIFI_TXWI(phy, mcs) (0xB0u | ((uint32_t)(mcs) & 0x7Fu) << 16 | ((uint32_t)(phy) & 3u) << 30)
@@ -103,6 +105,8 @@ static inline uint32_t fm1_wifi_mac_rd(uint32_t r)
         uint32_t ok = fm1_fake_take(&fm1_fake_ok);
         return ok | fm1_fake_take(&fm1_fake_rty) << 16;
     }
+    if (fm1_fake_mac_rd_fn)
+        return fm1_fake_mac_rd_fn(r);
     if (r == FM1_WIFI_SKEY_MODE)
         return fm1_fake_skey_mode;
     return 0;

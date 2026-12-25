@@ -332,10 +332,13 @@ static void oq_fill(struct plat_wifi_quality *q, int ap)
 #define OWN_SOCKS 4u
 static struct {
     uint8_t on, joined, lost;                   /* lost: the AP told us to go (deauthentication, disassociation) */
+    uint8_t lost_kind;                          /* 0xC0 deauthentication, 0xA0 disassociation; retained after cleanup */
+    uint16_t lost_reason;                       /* standard management reason code, not frame contents */
     uint32_t t_heard;                             /* ms the AP was last heard (any frame from it) */
     struct wifi_sta sta;                          /* the joined station (its keys are installed in the MAC) */
     struct wifi_ip ip;
-    uint32_t n_rx, n_kept, n_tx, n_tx_err;
+    uint32_t n_rx, n_kept, n_tx, n_tx_protected, n_tx_err;
+    uint32_t m4_valid, m4_ack, m4_rety, m4_lost, m4_over;
     struct plat_wifi_arp_diag arp;
 #if FM1B_WIFI_AP
     uint8_t ap;                                   /* MODE AP: the service is the access point's (wifi_own_ap.c) */
@@ -489,9 +492,10 @@ static void wl_send(uint32_t len)                 /* what wifi_txb's frame holds
         return;
     }
     wt_prepare(len, 1u, 1u);                      /* (WCID 1, the AP: the MAC encrypts what carries the Protected bit) */
-    if (fm1_wifi_tx(wifi_txb) == 0)
+    if (fm1_wifi_tx(wifi_txb) == 0) {
         wl.n_tx++;
-    else
+        wl.n_tx_protected += (own_frame()[1] & 0x40u) != 0;
+    } else
         wl.n_tx_err++;
 }
 static void own_udp_rx(void *ctx, int64_t now, uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port,
@@ -550,8 +554,11 @@ static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /*
         wl.t_heard = own_ms();
         oq_signal(0, rssi);
         wt_heard(rssi);
-        if ((f[0] == 0xC0u || f[0] == 0xA0u) && !memcmp(f + 4, wl.sta.mac, 6))
+        if ((f[0] == 0xC0u || f[0] == 0xA0u) && !memcmp(f + 4, wl.sta.mac, 6)) {
             wl.lost = 1;
+            wl.lost_kind = f[0];
+            wl.lost_reason = len >= 26u ? (uint32_t)f[24] | (uint32_t)f[25] << 8 : 0u;
+        }
     }
     if (len < 32u || (f[0] & 0x0Cu) != 0x08u)
         return;                                   /* (data frames only) */
@@ -642,6 +649,7 @@ static void wl_attach(const struct wifi_sta *s)  /* the join ended connected: ke
     wl.on = 0;
     wl.sta = *s;
     memset(wl.sta.pmk, 0, sizeof wl.sta.pmk);     /* (the PTK and GTK are all the service needs) */
+    wl.m4_valid = wl.m4_ack = wl.m4_rety = wl.m4_lost = wl.m4_over = 0;
     wl.joined = 1;
 }
 static void wl_start(void)                        /* the station is joined: DHCP, then the app's ports */
@@ -650,8 +658,10 @@ static void wl_start(void)                        /* the station is joined: DHCP
     wifi_ip_init(&wl.ip, wl.sta.mac, wl.sta.bssid, own_rand);
     own_ip_attach();
     wifi_ip_join(&wl.ip, own_group);
-    wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_err = 0;
+    wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_protected = wl.n_tx_err = 0;
     wl.lost = 0;
+    wl.lost_kind = 0;
+    wl.lost_reason = 0;
     memset(&wl.arp, 0, sizeof wl.arp);
     wl.t_heard = own_ms();
     wl_send(wifi_ip_dhcp_start(&wl.ip, own_frame()));
@@ -1086,13 +1096,18 @@ static void wc_on_scan(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
 static void wc_on_join(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
 {
     uint32_t tx_len = 0;
+    int r;
     (void)now;
     if (len >= 24u && !memcmp(f + 10, wc.ap.bssid, 6))
         wt_heard(rssi);                           /* (the AP's signal from the handshake on: the tuning's AGC) */
     if (wc.sta.state == WIFI_STA_STATE_CONNECTED)
         return;                                   /* (joined: what follows, the AP's group key frame, is wl_poll's) */
-    if (wifi_sta_rx_frame(&wc.sta, f, len, own_frame(), &tx_len) == 1 && tx_len)
+    r = wifi_sta_rx_frame(&wc.sta, f, len, own_frame(), &tx_len);
+    if (r == 1 && tx_len) {
+        if (wc.sta.state == WIFI_STA_STATE_CONNECTED)
+            oq_clear_counters();                  /* (neither quality nor rate runs yet: M4 alone is counted to LINK->DHCP) */
         wc_send(tx_len);                          /* (M2, M4: the station built them) */
+    }
 }
 static void wc_on_link(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /* joined, DHCP not yet: the AP's key frames
                                                    * answered (Message 3 again when our Message 4 was lost, a group key) */
@@ -1400,6 +1415,15 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
     case WC_LINK:
         own_rx(wc_on_link, 24u);
         if (now - wc.t0 >= WC_LINK_MS) {
+            /* Last handoff read before WT_RATE starts its clear-on-read window in WC_UP: these are M4's own MAC ACKs.
+             * Retain the categories through an immediate AP departure and key cleanup; no frame or key is retained. */
+            uint32_t c0 = fm1_wifi_mac_rd(OQ_TX_STA_CNT0), c1 = fm1_wifi_mac_rd(OQ_TX_STA_CNT1);
+            uint32_t ov = fm1_wifi_mac_rd(OQ_RX_STA_CNT2);
+            wl.m4_ack = c1 & 0xFFFFu;
+            wl.m4_rety = c1 >> 16;
+            wl.m4_lost = c0 & 0xFFFFu;
+            wl.m4_over = ov >> 16;
+            wl.m4_valid = 1;
             wl_start();                           /* DHCP, then the app's ports */
             wc_to(WC_UP);
         }
@@ -1568,13 +1592,16 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->replay_hi = (uint32_t)(sta->replay_cnt >> 32);
     d->replay_lo = (uint32_t)sta->replay_cnt;
     d->seq = sta->tx_seq;
-    d->ptk_bytes = 64u;
-    d->gtk_bytes = 32u;
+    d->ptk_bytes = (sta->tkip_diag & WIFI_STA_DIAG_PTK) && sta->state != WIFI_STA_STATE_FAILED ? 64u : 0u;
+    d->gtk_bytes = (sta->tkip_diag & WIFI_STA_DIAG_GTK) && sta->gtk_present ? 32u : 0u;
+    d->gtk_stage = sta->tkip_gtk_stage;
+    d->gtk_wrapped = sta->tkip_gtk_wrapped;
+    d->gtk_unwrapped = sta->tkip_gtk_unwrapped;
     d->pkey_addr = FM1_WIFI_PKEY(1);
     d->key_entry_bytes = sizeof sta->ptk.tk;
     if (sta->gtk_id >= 1u && sta->gtk_id <= 3u)
         d->skey_addr = FM1_WIFI_SKEY(sta->gtk_id);
-    d->pair_attr = fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) & 0xEu;
+    d->pair_attr = fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1));
     d->group_mode = fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) >> (4u * sta->gtk_id) & 0xFu;
     d->pair_iv = fm1_wifi_mac_rd(FM1_WIFI_IVEIV(1));
     d->pair_eiv = fm1_wifi_mac_rd(FM1_WIFI_IVEIV(1) + 4u);
@@ -1592,10 +1619,11 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->last_info = sta->tkip_last_info;
     d->last_body = sta->tkip_last_body;
     d->last_data = sta->tkip_last_data;
-    d->mac_delta = (wc.st == WC_HS || (wc.st == WC_FAIL && sta->tkip_m1 && !wl.joined)) && !oq.on;
+    d->mac_delta = (wc.st == WC_HS || wc.st == WC_LINK || (wc.st == WC_UP && wl.on && !wl.ip.ip) ||
+                    (wc.st == WC_FAIL && sta->tkip_m1)) && !oq.on;
     if (d->mac_delta) {
-        /* Same registers used by the joined-link sampler, but only around this non-joined association attempt (including
-         * its immediate failure), and never into a joined-link quality window. Asking explicitly accepts clear-on-read. */
+        /* Same registers used by the joined-link sampler, only around the handshake and its pre-DHCP handoff (including
+         * its failure), and never into a joined-link quality window. Asking explicitly accepts clear-on-read. */
         uint32_t c0 = fm1_wifi_mac_rd(OQ_TX_STA_CNT0), c1 = fm1_wifi_mac_rd(OQ_TX_STA_CNT1);
         uint32_t ov = fm1_wifi_mac_rd(OQ_RX_STA_CNT2);
         d->tx_ack_now = c1 & 0xFFFFu;
@@ -1603,6 +1631,22 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
         d->tx_lost_now = c0 & 0xFFFFu;
         d->rx_over_now = ov >> 16;
     }
+    d->link_on = wl.on;
+    d->link_lost = wl.lost;
+    d->link_kind = wl.lost_kind;
+    d->link_reason = wl.lost_reason;
+    d->link_age_ms = wl.t_heard ? own_ms() - wl.t_heard : 0u;
+    d->link_rx = wl.n_rx;
+    d->link_tx = wl.n_tx;
+    d->link_protected_tx = wl.n_tx_protected;
+    d->data_rx = wl.arp.data;
+    d->protected_rx = wl.arp.protected;
+    d->kept_rx = wl.arp.kept;
+    d->m4_valid = wl.m4_valid;
+    d->m4_ack = wl.m4_ack;
+    d->m4_rety = wl.m4_rety;
+    d->m4_lost = wl.m4_lost;
+    d->m4_rx_over = wl.m4_over;
     return 1;
 }
 int plat_wifi_state(void)

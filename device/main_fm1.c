@@ -1089,7 +1089,7 @@ static char *wifi_hex(char *q, const uint8_t *p, uint32_t n, char *end)
 static void wifi_tkip_line(void)
 {
     struct plat_wifi_tkip_diag d;
-    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air ", "mac "};
+    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air ", "mac ", "gtk ", "link ", "m4 "};
     static const char *const labels[][12] = {
         {"armed ", "state ", "pair ", "group ", "mic ", "gtkid ", "gtkver ", "diagflags "},
         {"m1rx ", "m2gen ", "m3rx ", "m4gen ", "m3_seen ", "grx ", "gtx ", "replay_hi ", "replay_lo ", "seq "},
@@ -1097,10 +1097,13 @@ static void wifi_tkip_line(void)
         {"group_mode ", "pair_iv ", "pair_eiv ", "group_iv ", "group_eiv "},
         {"tx_protected ", "tx_total ", "tx_err ", "eapol_tx ", "eapol_last_len ", "eapol_dma_err ",
          "reject_bits ", "last_info ", "last_body ", "last_data "},
-        {"tx_ack_now ", "tx_rety_now ", "tx_lost_now ", "rxover_now "}
+        {"tx_ack_now ", "tx_rety_now ", "tx_lost_now ", "rxover_now "},
+        {"stage ", "wrapped_len ", "unwrapped_len "},
+        {"on ", "lost ", "kind ", "reason ", "age_ms ", "rx ", "tx ", "ptx ", "data ", "protected ", "kept "},
+        {"valid ", "ack ", "rety ", "lost ", "rxover "}
     };
-    uint32_t v[6][12];
-    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u};
+    uint32_t v[9][12];
+    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u, 3u, 11u, 5u};
     uint32_t i, k;
     char b[92];
     if (!plat_wifi_tkip_diag(&d))
@@ -1117,6 +1120,11 @@ static void wifi_tkip_line(void)
     v[4][3] = d.eapol_tx; v[4][4] = d.eapol_len; v[4][5] = (uint32_t)d.eapol_dma_err;
     v[4][6] = d.reject; v[4][7] = d.last_info; v[4][8] = d.last_body; v[4][9] = d.last_data;
     v[5][0] = d.tx_ack_now; v[5][1] = d.tx_rety_now; v[5][2] = d.tx_lost_now; v[5][3] = d.rx_over_now;
+    v[6][0] = d.gtk_stage; v[6][1] = d.gtk_wrapped; v[6][2] = d.gtk_unwrapped;
+    v[7][0] = d.link_on; v[7][1] = d.link_lost; v[7][2] = d.link_kind; v[7][3] = d.link_reason;
+    v[7][4] = d.link_age_ms; v[7][5] = d.link_rx; v[7][6] = d.link_tx; v[7][7] = d.link_protected_tx;
+    v[7][8] = d.data_rx; v[7][9] = d.protected_rx; v[7][10] = d.kept_rx;
+    v[8][0] = d.m4_valid; v[8][1] = d.m4_ack; v[8][2] = d.m4_rety; v[8][3] = d.m4_lost; v[8][4] = d.m4_rx_over;
     for (i = 0; i < sizeof n; i++) {
         char *q = b, *e = b + sizeof b - 1u;
         if (i == 5u && !d.mac_delta)

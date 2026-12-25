@@ -12,16 +12,17 @@
 
 static const uint8_t T_RSN[] = {48,20,1,0,0,15,172,2,1,0,0,15,172,2,1,0,0,15,172,2,0,0};
 static const uint8_t M_RSN[] = {48,20,1,0,0,15,172,2,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
-static const uint8_t A_RSN[] = {48,24,1,0,0,15,172,2,2,0,0,15,172,2,0,15,172,4,1,0,0,15,172,2,0,0};
+static const uint8_t PORTAL_RSN[] = {48,24,1,0,0,15,172,2,2,0,0,15,172,4,0,15,172,2,1,0,0,15,172,2,0,0};
 static const char PTK[] = "96d85f1140d2feeb40474eacea3d278e66c7885a1100ba6cfe7dd4025229b23f56664da6c9d8d0621ce3b826e8a23d71c9e379152933d9bfe5192fd53a9ba43f";
 static const char M2[] = "0103007502010900000000000000000001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf0000000000000000000000000000000000000000000000000000000000000000d3c5313ca7ba7142e4a99ce086c0e4f7001630140100000fac020100000fac020100000fac020000";
 static const char M3[] = "0103009d0213c900000000000000000002101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f0000000000000000000000000000000000000000000000000000000000000000f2f6853f8df0b270923465a5a69315ca003e2ef4cab71442d9e84b0f38538e954e0235e98c52caafa2afd737d31a9972f1b8c391c896e4289346ebcdb60766a75668327b2e5f9b7b45afae4b8551570e";
-static const char M4_MIC[] = "a37c949046c6f7d6ad696b6ee327dce1";
+/* Same synthetic handshake as M1/M2, with the SDK-confirmed TKIP M4 Key Length = 16. */
+static const char M4_MIC[] = "a8427be8b4607b07f9bb031b685f8fac";
 #define SPEC_PAIRWISE 0x08u
 #define SPEC_MIC 0x100u
 #define SPEC_SECURE 0x200u
 #define SPEC_ACK 0x80u
-static uint32_t records[2048], word[0x7100 / 4u], used[0x7100 / 4u];
+static uint32_t records[0x7100 / 2], word[0x7100 / 4u], used[0x7100 / 4u];
 static uint32_t writes_n;
 static int failures;
 
@@ -60,9 +61,13 @@ static void record(uint32_t r, uint32_t v)
         word[r / 4u] = v;
         used[r / 4u] = 1u;
     }
-    check(writes_n < 2048u, "bounded write log");
-    if (writes_n < 2048u)
+    check(writes_n < sizeof records / sizeof records[0], "bounded write log");
+    if (writes_n < sizeof records / sizeof records[0])
         records[writes_n++] = r;
+}
+static uint32_t record_read(uint32_t r)
+{
+    return r / 4u < sizeof word / sizeof word[0] && used[r / 4u] ? word[r / 4u] : 0u;
 }
 static uint32_t number(uint32_t r, uint32_t a, uint32_t b)
 {
@@ -70,6 +75,18 @@ static uint32_t number(uint32_t r, uint32_t a, uint32_t b)
     for (i = a; i < b; i++)
         n += records[i] == r;
     return n;
+}
+static int before(uint32_t r, uint32_t later)
+{
+    uint32_t i, j;
+    for (i = 0; i < writes_n; i++) {
+        if (records[i] != r)
+            continue;
+        for (j = i + 1; j < writes_n; j++)
+            if (records[j] == later)
+                return 1;
+    }
+    return 0;
 }
 static void reset_log(void)
 {
@@ -92,7 +109,7 @@ static void put64(uint8_t *p, uint32_t v)
     p[5] = (uint8_t)(v >> 16);
     p[4] = (uint8_t)(v >> 24);
 }
-static uint32_t frame(struct wifi_sta *sta, uint8_t *out, uint32_t info, uint32_t replay,
+static uint32_t frame(const struct wifi_sta *sta, uint8_t *out, uint32_t info, uint32_t replay,
                       const uint8_t *nonce, const uint8_t *data, uint32_t n)
 {
     memset(out, 0, 256u);
@@ -125,6 +142,7 @@ static int begin(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
     uint8_t anonce[32], m1[256], expected[256], m2_again[256];
     uint32_t i, n, out = 0u, out_again = 0u;
     uint8_t pmk[32];
+    int result;
     wifi_sta_init(sta, (const uint8_t *)"\x02\x11\x22\x33\x44\x55", snonce);
     for (i = 0; i < 32u; i++) {
         anonce[i] = (uint8_t)(0x10u + i);
@@ -134,9 +152,12 @@ static int begin(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
     wifi_sta_set_ap(sta, (const uint8_t *)"\x00\x14\x6c\xe6\xb0\x20");
     if (wifi_sta_set_security(sta, rsn, rsn_len, 1u) || sta->rsn_len != 22u)
         return -1;
-    if (frame(sta, m1, 0x88u | sta->mic_version, 1u, anonce, 0, 0u) != 99u ||
-        wifi_sta_tkip_rx(sta, m1, 99u, m2, &out) != 1 || out != 121u)
+    if (frame(sta, m1, 0x88u | sta->mic_version, 1u, anonce, 0, 0u) != 99u)
         return -2;
+    result = wifi_sta_tkip_rx(sta, m1, 99u, m2, &out);
+    if (result != 1 || out != 121u) {
+            return -2;
+    }
     if (wifi_sta_tkip_rx(sta, m1, 99u, m2_again, &out_again) != 1 || out_again != out ||
         memcmp(m2_again, m2, out))
         return -7;
@@ -150,16 +171,19 @@ static int begin(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
         n = (uint32_t)decode(M3, m3);
         check(n == 161u, "known M3 length");
     } else {
-        uint8_t plain[64] = {0}, wrapped[72];
-        gtk_kde(plain + 22u, 2u, (const uint8_t[32]){0});
+        uint8_t plain[72] = {0}, wrapped[80];
+        uint32_t m = (rsn_len + 47u) & ~7u;
+        if (m > sizeof plain)
+            return -8;
+        gtk_kde(plain + rsn_len, 2u, (const uint8_t[32]){0});
         memcpy(plain, rsn, rsn_len);
         for (i = 0; i < 32u; i++)
-            plain[30u + i] = (uint8_t)i;
-        wc_aes_wrap(sta->ptk.kek, plain, 64u, wrapped);
-        frame(sta, m3, 0x13CAu, 2u, anonce, wrapped, 72u);
-        n = 171u;
+            plain[rsn_len + 8u + i] = (uint8_t)i;
+        wc_aes_wrap(sta->ptk.kek, plain, m, wrapped);
+        frame(sta, m3, 0x13CAu, 2u, anonce, wrapped, m + 8u);
+        n = 107u + m;
     }
-    return n == 161u || n == 171u ? 1 : -8;
+    return n == 161u || n == 171u || n == 179u ? 1 : -8;
 }
 static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
                  uint8_t m2[256], uint8_t m3[256], uint8_t m4[256])
@@ -169,14 +193,15 @@ static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
     int result = begin(sta, rsn, rsn_len, m2, m3);
     if (result != 1)
         return result;
-    n = sta->mic_version == 1u ? 161u : 171u;
+    n = sta->mic_version == 1u ? 161u : 107u + ((sta->ap_rsn_len + 47u) & ~7u);
     check(((uint32_t)m2[5] << 8 | m2[6]) == (sta->mic_version | SPEC_PAIRWISE | SPEC_MIC) &&
           !(((uint32_t)m2[5] << 8 | m2[6]) & (SPEC_ACK | SPEC_SECURE)), "M2 exact Pairwise and MIC spec flags");
     out = 0u;
     if (wifi_sta_tkip_rx(sta, m3, n, m4, &out) != 1 || out != 99u)
         return -5;
     check(((uint32_t)m4[5] << 8 | m4[6]) == (sta->mic_version | SPEC_MIC | SPEC_SECURE) &&
-          !(((uint32_t)m4[5] << 8 | m4[6]) & (SPEC_PAIRWISE | SPEC_ACK)), "M4 exact Secure and MIC spec flags");
+          !(((uint32_t)m4[5] << 8 | m4[6]) & (SPEC_PAIRWISE | SPEC_ACK)) && !m4[7] && m4[8] == 16u,
+          "M4 exact Secure, MIC and TKIP descriptor length");
     if (sta->mic_version == 1u) {
         uint8_t known[121] = {0};
         decode(M2, known);
@@ -188,11 +213,17 @@ static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
         expected[4] = 2u;
         expected[5] = 3u;
         expected[6] = 1u;
+        expected[8] = 16u;
         expected[16] = 2u;
         decode(M4_MIC, expected + 81u);
         check(!memcmp(m4, expected, 99u), "independent M4 bytes");
-        if (memcmp(m4, expected, 99u))
+        if (memcmp(m4, expected, 99u)) {
+            uint32_t i;
+            for (i = 0; i < 99u; i++)
+                if (m4[i] != expected[i])
+                    printf("M4 mismatch at %u: expected %u actual %u\n", i, expected[i], m4[i]);
             return -6;
+        }
     } else {
         uint8_t mic[16];
         assert(!wifi_sta_tkip_mic(sta, m4, 99u, mic));
@@ -222,49 +253,71 @@ static uint32_t group(struct wifi_sta *sta, uint8_t *out, uint32_t replay, uint3
     assert(!wifi_sta_tkip_mic(sta, out, n, out + 81u));
     return n;
 }
-static void row(uint32_t r, const uint8_t raw[32], const char *name)
+static void row(uint32_t r, const uint8_t expected[32], const char *name)
 {
-    uint8_t packed[32];
     uint32_t i;
-    memcpy(packed, raw, 16u);
-    memcpy(packed + 16u, raw + 24u, 8u);
-    memcpy(packed + 24u, raw + 16u, 8u);
-    for (i = 0; i < 8u; i++)
-        check(used[(r + 4u * i) / 4u] && word[(r + 4u * i) / 4u] == le32(packed + 4u * i), name);
+    check(used[r / 4u], name);
+    for (i = 0; i < 8; i++)
+        check(used[(r + 4 * i) / 4u] && word[(r + 4 * i) / 4u] == le32(expected + 4 * i), name);
 }
 static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, int mixed)
 {
     struct wifi_sta sta;
     uint8_t m2[256], m3[256], m4[256], g[256], r[256], initial[99];
     uint8_t first[32], different[32];
-    uint32_t n, out = 0u, a, i;
+    uint32_t n, m3_n, out = 0u, a, i;
     int result;
     reset_log();
     wifi_sta_set_test_mac_wr(record);
-    result = start(&sta, mixed ? M_RSN : T_RSN, 22u, m2, m3, m4);
-    check(result == 1, mixed ? "mixed initial handshake" : "TKIP initial handshake");
-    check(sta.tkip_diag == (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED) &&
+    wifi_sta_set_test_mac_rd(record_read);
+    result = start(&sta, mixed == 2 ? PORTAL_RSN : mixed ? M_RSN : T_RSN, mixed == 2 ? sizeof PORTAL_RSN : 22u, m2, m3, m4);
+    check(result == 1, mixed == 2 ? "public Portal RSN and 80-byte wrapped payload" : mixed ? "mixed initial handshake" : "TKIP initial handshake");
+    check((sta.tkip_diag & (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED |
+                            WIFI_STA_DIAG_FAILED | WIFI_STA_DIAG_PAIR_HW | WIFI_STA_DIAG_GROUP_HW | WIFI_STA_GTK_EVER_ACCEPTED |
+                            WIFI_STA_GTK_EVER_FAILED)) ==
+              (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED |
+               WIFI_STA_DIAG_PAIR_HW | WIFI_STA_DIAG_GROUP_HW | WIFI_STA_GTK_EVER_ACCEPTED) &&
           sta.tkip_m1 == 2u && sta.tkip_m2 == 2u && sta.tkip_m3 == 1u && sta.tkip_m4 == 1u && sta.tkip_m3_seen == 1u, "handshake diagnostic counts");
     if (result != 1) {
         printf("handshake setup stage %d\n", result);
         return;
     }
     check(sta.gtk_id == 2u && sta.gtk_present && sta.state == WIFI_STA_STATE_CONNECTED, "initial GTK index");
+    if (mixed == 2)
+        check(sta.tkip_gtk_wrapped == 80u && sta.tkip_gtk_unwrapped == 72u && !sta.tkip_gtk_stage,
+              "26-byte AP IE, 40-byte TKIP KDE and six zero pad bytes preserve exact lengths without disclosure");
     if (!mixed)
         row(FM1_WIFI_PKEY(1), (const uint8_t *)sta.ptk.tk, "TKIP directional pairwise row");
     else {
-        uint8_t expected[32] = {0};
+        uint8_t expected[32];
+        memset(expected, 0, sizeof expected);
         memcpy(expected, sta.ptk.tk, 16u);
         row(FM1_WIFI_PKEY(1), expected, "CCMP key row preserved");
+        check(number(FM1_WIFI_SKEY_MODE, 0u, writes_n) == 1u,
+              "CCMP pairwise install has no shared-table side effect before the separate GTK install");
     }
-    row(FM1_WIFI_SKEY(2), sta.gtk, "TKIP directional shared row");
-    check(word[FM1_WIFI_SKEY_MODE / 4u] == FM1_WIFI_CIPHER_TKIP << (4u * sta.gtk_id), "installed shared mode only");
+    {
+        uint8_t directional[32];
+        memcpy(directional, sta.gtk, 16u);
+        memcpy(directional + 16u, sta.gtk + 24u, 8u);
+        memcpy(directional + 24u, sta.gtk + 16u, 8u);
+        row(FM1_WIFI_SKEY(2), directional, "SDK group RX/TX to table TX/RX conversion");
+    }
+    check(word[FM1_WIFI_SKEY_MODE / 4u] == FM1_WIFI_HW_CIPHER_TKIP << (4u * sta.gtk_id), "installed shared mode only");
     check(word[FM1_WIFI_SIV(2) / 4u] == 0xA0000001u && !word[FM1_WIFI_SEIV(2) / 4u], "initial shared IV and key id");
     check(word[FM1_WIFI_IVEIV(1) / 4u] == 0x20000001u && !word[(FM1_WIFI_IVEIV(1) + 4u) / 4u], "initial pairwise TSC");
+    if (!mixed)
+        check(before(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_IVEIV(1)) &&
+              before(FM1_WIFI_IVEIV(1), FM1_WIFI_IVEIV(1) + 4u), "pairwise WCID mode then IV/EIV per SDK");
+    check(number(FM1_WIFI_SKEY_MODE, 0, writes_n) == 1u &&
+              before(FM1_WIFI_SKEY(2), FM1_WIFI_SKEY_MODE) &&
+              before(FM1_WIFI_SKEY_MODE, FM1_WIFI_SIV(2)),
+          "shared table, mode and initial IV per SDK WPAInstallSharedKey");
+    m3_n = sta.mic_version == 1u ? 161u : 107u + ((sta.ap_rsn_len + 47u) & ~7u);
     memcpy(initial, m4, 99u);
     a = writes_n;
     out = 0u;
-    check(wifi_sta_tkip_rx(&sta, m3, mixed ? 171u : 161u, r, &out) == 1 && out == 99u && !memcmp(r, initial, 99u) && writes_n == a, "initial M3 replay has no writes");
+    check(wifi_sta_tkip_rx(&sta, m3, m3_n, r, &out) == 1 && out == 99u && !memcmp(r, initial, 99u) && writes_n == a, "initial M3 replay has no writes");
     for (i = 0; i < 32u; i++) {
         first[i] = second[i];
         different[i] = (uint8_t)(second[i] ^ 0x80u);
@@ -274,7 +327,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     check(wifi_sta_tkip_rx(&sta, g, n, r, &out) == 1 && out == 99u, "valid group rekey");
     check(number(FM1_WIFI_IVEIV(1), a, writes_n) == 0u && !number(FM1_WIFI_WCID_ATTR(1), a, writes_n), "group rekey never resets pair TSC");
     check(((uint32_t)r[5] << 8 | r[6]) == (sta.mic_version | SPEC_SECURE | SPEC_MIC) &&
-          !r[97] && !r[98] && !r[7] && !r[8], "group response exact Secure and MIC spec flags");
+          !r[97] && !r[98] && !r[7] && r[8] == 16u, "group response exact Secure, MIC and descriptor length");
     check(sta.tkip_last_info == ((0x1380u | sta.mic_version) + (id << 4u)) && !sta.tkip_reject &&
           sta.tkip_last_body == n && sta.tkip_last_data == n - 99u, "nonsecret group input diagnostics");
     check(sta.gtk_id == id && !memcmp(sta.gtk, first, 32u), "group replacement accepted");
@@ -295,6 +348,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     check(wifi_sta_tkip_rx(&sta, g, n, r, &out) < 0 && out == 0u && writes_n == a &&
           sta.tkip_reject & (1u << WT_BAD_INFO), "group Error flag refused with safe reason");
     wifi_sta_set_test_mac_wr(0);
+    wifi_sta_set_test_mac_rd(0);
 }
 static uint32_t initial3(struct wifi_sta *sta, uint8_t m3[256], uint8_t m4[256])
 {
@@ -354,6 +408,9 @@ static void reject_group(const struct wifi_sta *base, uint8_t g[256], uint32_t n
     want.tkip_last_body = base->tkip_last_body;
     want.tkip_last_data = base->tkip_last_data;
     want.tkip_reject = base->tkip_reject;
+    want.tkip_gtk_stage = base->tkip_gtk_stage;
+    want.tkip_gtk_wrapped = base->tkip_gtk_wrapped;
+    want.tkip_gtk_unwrapped = base->tkip_gtk_unwrapped;
     check(result < 0 && !out && sta.tkip_reject && !memcmp(&want, base, sizeof want) && writes_n == a, name);
 }
 static void negatives(void)
@@ -368,7 +425,7 @@ static void negatives(void)
     out = 0u;
     n = initial3(&sta, m3, m4);
     check(n == 161u, "negative fixture valid before rejection");
-    if (n != 161u)
+    if (n != 1u)
         return;
     memcpy(p, m3, n);
     p[4] = 0xFEu;
@@ -443,6 +500,189 @@ static void negatives(void)
     assert(!wifi_sta_tkip_mic(&sta, p, n, p + 81u));
     reject_group(&sta, p, n, "replayed group with changed KeyData rejected");
 }
+static void gtk_stage_case(const struct wifi_sta *base, const uint8_t m3[256], uint32_t n,
+                           uint32_t stage, const char *name)
+{
+    struct wifi_sta sta = *base;
+    uint8_t r[256];
+    uint32_t out = 123u;
+    int result;
+    reset_log();
+    result = wifi_sta_tkip_rx(&sta, m3, n, r, &out);
+    check(result < 0 && !out && sta.state == WIFI_STA_STATE_FAILED &&
+          sta.tkip_gtk_stage == stage && sta.tkip_gtk_wrapped == n - 99u && sta.tkip_reject == (1u << WT_BAD_GTK) &&
+          (sta.tkip_diag & (WIFI_STA_DIAG_FAILED | WIFI_STA_GTK_EVER_FAILED | WIFI_STA_GTK_EVER_ACCEPTED)) ==
+              (WIFI_STA_DIAG_FAILED | WIFI_STA_GTK_EVER_FAILED) &&
+          sta.tkip_m3_seen == base->tkip_m3_seen + 1u && !sta.tkip_m3 && !sta.tkip_m4 && !sta.gtk_present &&
+          !(sta.tkip_diag & (WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED)) && !writes_n, name);
+}
+
+static void gtk_rewrap_case(const struct wifi_sta *base, const uint8_t *plain, uint32_t n,
+                            uint32_t stage, const char *name)
+{
+    uint8_t p[256], wrapped[80];
+    wc_aes_wrap(base->ptk.kek, plain, n, wrapped);
+    frame(base, p, 0x13CAu, 2u, base->anonce, wrapped, n + 8u);
+    gtk_stage_case(base, p, 107u + n, stage, name);
+}
+
+static void gtk_alignment_case(const struct wifi_sta *base, const uint8_t *plain, uint32_t end, uint32_t padding,
+                               int accept, const char *name)
+{
+    struct wifi_sta sta = *base;
+    uint8_t wrapped[56], key[32] = {0}, id = 0;
+    uint32_t stage = accept == -1 ? WIFI_STA_GTK_KDE_INCOMPLETE : WIFI_STA_GTK_PADDING;
+    int result;
+    wc_aes_wrap(base->ptk.kek, plain, end + padding, wrapped);
+    result = wt_gtk(&sta, wrapped, end + padding + 8u, 0, key, &id);
+    if (accept > 0)
+        check(!result && id == 2u && !memcmp(key, plain + 8u, 32u) && !sta.tkip_gtk_stage &&
+              sta.tkip_gtk_wrapped == end + padding + 8u && sta.tkip_gtk_unwrapped == end + padding, name);
+    else
+        check(result < 0 && sta.tkip_gtk_stage == stage && sta.tkip_gtk_wrapped == end + padding + 8u &&
+              sta.tkip_gtk_unwrapped == end + padding, name);
+    wc_wipe(key, sizeof key);
+}
+
+static void gtk_alignment_rc4_case(const struct wifi_sta *base, const uint8_t *plain, uint32_t padding,
+                                   int accept, const char *name)
+{
+    struct wifi_sta sta = *base;
+    uint8_t packet[50u + 47u], key[32] = {0}, id = 0;
+    uint32_t stage = accept == -1 ? WIFI_STA_GTK_KDE_INCOMPLETE : WIFI_STA_GTK_PADDING;
+    int result;
+    memset(packet, 0, sizeof packet);
+    assert(wc_rsn_key_data(packet, base->ptk.kek, plain, 40u + padding, packet + 50u));
+    sta.mic_version = 1u;
+    result = wt_gtk(&sta, packet + 50u, 40u + padding, 0, key, &id);
+    if (accept > 0)
+        check(!result && id == 2u && !memcmp(key, plain + 8u, 32u) && !sta.tkip_gtk_stage &&
+              sta.tkip_gtk_wrapped == 40u + padding && sta.tkip_gtk_unwrapped == 40u + padding, name);
+    else
+        check(result < 0 && sta.tkip_gtk_stage == stage && sta.tkip_gtk_wrapped == 40u + padding &&
+              sta.tkip_gtk_unwrapped == 40u + padding, name);
+    wc_wipe(key, sizeof key);
+    wc_wipe(packet, sizeof packet);
+}
+
+static void gtk_portal_positive(const struct wifi_sta *base, const uint8_t *plain, uint32_t n, const char *name)
+{
+    struct wifi_sta sta = *base;
+    uint8_t p[256], reply[256], wrapped[88];
+    uint32_t out = 123u;
+    int result;
+    reset_log();
+    wc_aes_wrap(base->ptk.kek, plain, n, wrapped);
+    frame(base, p, 0x13CAu, 2u, base->anonce, wrapped, n + 8u);
+    result = wifi_sta_tkip_rx(&sta, p, 107u + n, reply, &out);
+    check(result == 1 && out == 99u &&
+          sta.state == WIFI_STA_STATE_CONNECTED && sta.gtk_present && sta.tkip_gtk_wrapped == n + 8u &&
+          sta.tkip_gtk_unwrapped == n && !sta.tkip_gtk_stage &&
+          (sta.tkip_diag & (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED |
+                            WIFI_STA_GTK_EVER_ACCEPTED | WIFI_STA_GTK_EVER_FAILED)) ==
+              (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED | WIFI_STA_GTK_EVER_ACCEPTED), name);
+}
+
+static void gtk_stage_negatives(void)
+{
+    struct wifi_sta sta;
+    uint32_t n, i, j;
+    uint8_t m2[256], m3[256], p[256], plain[WIFI_STA_EAPOL_MAX], short_wrap[24], zero[16] = {0};
+    reset_log();
+    if (begin(&sta, PORTAL_RSN, sizeof PORTAL_RSN, m2, m3) != 1) {
+        check(0, "public exact-shape fixture prepares GTK negatives");
+        return;
+    }
+    memcpy(p, m3, 179u);
+    p[99] ^= 1u;
+    assert(!wifi_sta_tkip_mic(&sta, p, 179u, p + 81u));
+    gtk_stage_case(&sta, p, 179u, WIFI_STA_GTK_UNWRAP_RETURN,
+                   "AES unwrap integrity return is distinct from wrapped length failure");
+    n = frame(&sta, p, 0x13CAu, 2u, sta.anonce, m3 + 99u, 8u);
+    gtk_stage_case(&sta, p, n, WIFI_STA_GTK_UNWRAP_LENGTH,
+                   "AES block alignment and minimum length are checked before unwrap");
+    wc_aes_wrap(sta.ptk.kek, zero, sizeof zero, short_wrap);
+    n = frame(&sta, p, 0x13CAu, 2u, sta.anonce, short_wrap, sizeof short_wrap);
+    check(n == 123u, "24-byte AES unwrap input exact frame length");
+    gtk_stage_case(&sta, p, n, WIFI_STA_GTK_AP_IE_LENGTH,
+                   "short unwrapped AP RSN IE is distinct from a full-length mismatch");
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[22] ^= 1u;
+    gtk_rewrap_case(&sta, plain, 72u, WIFI_STA_GTK_AP_IE_MISMATCH,
+                    "complete AP RSN IE bytes are compared after successful unwrap");
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[31] = 2u;
+    gtk_rewrap_case(&sta, plain, 72u, WIFI_STA_GTK_KDE_MISSING,
+                    "a wrong GTK KDE selector is not accepted as another TKIP key source");
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[27] = 0xFFu;
+    gtk_rewrap_case(&sta, plain, 72u, WIFI_STA_GTK_KDE_INCOMPLETE,
+                    "truncated or overdeclared KDE is rejected without reading past the payload");
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[32] |= 0x80u;
+    gtk_rewrap_case(&sta, plain, 72u, WIFI_STA_GTK_KDE_FLAGS,
+                    "reserved GTK key ID and transmit flags remain invalid");
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[71] = 1u;
+    gtk_rewrap_case(&sta, plain, 72u, WIFI_STA_GTK_PADDING,
+                    "nonzero trailing bytes are not accepted as zero RFC3394 alignment padding");
+    for (i = 1; i < 8u; i++) {
+        char name[64];
+        assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+        gtk_kde(plain, 2u, (const uint8_t[32]){0});
+        if (i == 7u) {
+            plain[40] = 0xDDu;
+            for (j = 1; j < i; j++)
+                plain[40u + j] = 0;
+            gtk_alignment_rc4_case(&sta, plain, i, 1, "RFC3394 alignment padding 7 accepted");
+            plain[40] = 0;
+            plain[46] = 1u;
+            gtk_alignment_rc4_case(&sta, plain, i, 0, "missing alignment marker 7 with nonzero tail rejected");
+            plain[40] = 0xDDu;
+            gtk_alignment_rc4_case(&sta, plain, i, 0, "nonzero alignment tail 7 with DD-zero marker rejected");
+            plain[40] = 0xDDu;
+            for (j = 1; j < i; j++)
+                plain[40u + j] = 0;
+            plain[46] = 1u;
+            gtk_alignment_rc4_case(&sta, plain, i, 0, "nonzero DD-zero alignment tail 7 rejected");
+            continue;
+        }
+        plain[40] = 1u;
+        plain[41] = i == 7u ? 0u : (uint8_t)(6u - i);
+        for (j = 0; j + i < 6u; j++)
+            plain[42u + j] = 0;
+        plain[48u - i] = 0xDDu;
+        for (j = 1; j < i; j++)
+            plain[48u - i + j] = 0;
+        snprintf(name, sizeof name, "RFC3394 alignment padding %u accepted", (unsigned)i);
+        gtk_alignment_case(&sta, plain, 48u - i, i, 1, name);
+        if (i == 1u) {
+            plain[47] = 0;
+            gtk_alignment_case(&sta, plain, 47u, i, 1, "existing one zero trailing byte remains accepted");
+            continue;
+        }
+        plain[48u - i] = 0;
+        plain[47] = 1u;
+        snprintf(name, sizeof name, "missing alignment marker %u with nonzero tail rejected", (unsigned)i);
+        gtk_alignment_case(&sta, plain, 48u - i, i, 0, name);
+        plain[48u - i] = 0xDDu;
+        plain[47] = 1u;
+        snprintf(name, sizeof name, "nonzero alignment tail %u rejected", (unsigned)i);
+        gtk_alignment_case(&sta, plain, 48u - i, i, i < 3u ? -1 : 0, name);
+    }
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[66] = 0xDDu;
+    gtk_portal_positive(&sta, plain, 72u, "exact Portal DD-zero alignment padding accepted");
+    assert(wc_aes_unwrap(sta.ptk.kek, m3 + 99u, 80u, plain));
+    plain[66] = 1u;
+    plain[67] = 2u;
+    plain[68] = 0;
+    plain[69] = 0;
+    plain[70] = 0xDDu;
+    plain[71] = 0;
+    gtk_portal_positive(&sta, plain, 72u, "a genuine trailing TLV before alignment padding remains accepted");
+}
+
 static void prelink_call(void)
 {
     struct wifi_sta s, *sta = &s;
@@ -499,15 +739,15 @@ static void selected(void)
     uint8_t b[128];
     uint32_t n;
     wifi_sta_init(&sta, (const uint8_t *)"\x02\x11\x22\x33\x44\x55", snonce);
-    check(!wifi_sta_set_security(&sta, A_RSN, sizeof A_RSN, 1u) && sta.pairwise == WN_CIPHER_CCMP &&
-          sta.group == WN_CIPHER_TKIP && sta.rsn_len == 22u && sta.ap_rsn_len == sizeof A_RSN &&
-          memcmp(sta.rsn, M_RSN, 22u) == 0 && memcmp(sta.ap_rsn, A_RSN, sizeof A_RSN) == 0, "CCMP preference and separate selected/AP IE");
+    check(!wifi_sta_set_security(&sta, PORTAL_RSN, sizeof PORTAL_RSN, 1u) && sta.pairwise == WN_CIPHER_CCMP &&
+          sta.group == WN_CIPHER_TKIP && sta.rsn_len == 22u && sta.ap_rsn_len == sizeof PORTAL_RSN &&
+          memcmp(sta.rsn, M_RSN, 22u) == 0 && memcmp(sta.ap_rsn, PORTAL_RSN, sizeof PORTAL_RSN) == 0, "CCMP preference and separate selected/AP IE");
     memcpy(sta.ssid, "test", 4u);
     sta.ssid_len = 4u;
     n = wifi_sta_build_assoc_req(&sta, b);
     check(n >= 22u && !memcmp(b + n - 22u, M_RSN, 22u), "association advertises only selected suites");
     check(wifi_sta_set_security(&sta, T_RSN, sizeof T_RSN, 0u) < 0, "default refuses TKIP");
-    check(wifi_sta_set_security(&sta, A_RSN, sizeof A_RSN - 1u, 1u) < 0, "station refuses truncated RSN");
+    check(wifi_sta_set_security(&sta, PORTAL_RSN, sizeof PORTAL_RSN - 1u, 1u) < 0, "station refuses truncated RSN");
 }
 int main(void)
 {
@@ -517,9 +757,11 @@ int main(void)
     for (i = 0; i < 32u; i++)
         gtk[i] = (uint8_t)(0x30u + i);
     broadcast(gtk, 1u, 3u, 0);
+    broadcast(gtk, 1u, 3u, 2);
     broadcast(gtk, 3u, 3u, 1);
     broadcast(gtk, 2u, 3u, 0);
     negatives();
+    gtk_stage_negatives();
     prelink_call();
     clear_reset();
     printf("TKIP station tests: %d failed\n", failures);

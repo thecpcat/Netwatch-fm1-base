@@ -191,35 +191,9 @@ static void build_eapol_99(const struct wifi_sta *sta, const uint8_t replay[8], 
 
 void wifi_sta_install_hw_keys(const struct wifi_sta *sta)
 {
-    uint32_t w;
-
-    /* 1. Program AP BSSID into WCID entry 1 (0x1808) */
     fm1_wifi_addr_wr(FM1_WIFI_WCID_ADDR(1), sta->bssid, 0);
-
-    /* 2. Program Pairwise Key (TK) into Pairwise Key Table entry 1 (0x4020) */
     fm1_wifi_key_wr(FM1_WIFI_PKEY(1), sta->ptk.tk);
-
-    /* 3. Program Group Key (GTK) into Shared Key Table (0x6C00 + gtk_id * 32) */
-    if (sta->gtk_id < 4u) {
-        fm1_wifi_key_wr(FM1_WIFI_SKEY(sta->gtk_id), sta->gtk);
-
-        /* Set Shared Key Mode (0x7000): cipher 4 (AES-CCMP) for this key */
-        w = FM1_WIFI_CIPHER_CCMP << ((uint32_t)sta->gtk_id * 4u);
-        fm1_wifi_mac_wr(FM1_WIFI_SKEY_MODE, w);
-    }
-
-    /* 4. WCID Attribute Table (0x6800 + Wcid*4 = 0x6804), VERIFIED against the SDK's AsicUpdateWcidAttributeEntry
-     * (cmm_asic.c): reg = (Wcid<<2)|0x6800; value = (KeyTabFlag&1) | ((cipher&7)<<1) | ((cipher>>3)<<10) | bss bits.
-     * BUG FIX: KeyTabFlag (bit 0) selects the key table - 1 = PAIRWISE table (0x4000, where we put the TK), 0 = SHARED
-     * table (0x6c00). WPAInstallPairwiseKey (cmm_wpa.c) passes KeyTabFlag=1 for a pairwise key. We had 0, so the MAC
-     * looked in the shared table for WCID 1's TX key and could not encrypt. AES-CCMP (cipher 4), BSS 0, pairwise:
-     * value = (4<<1) | 1 = 0x09. */
     fm1_wifi_mac_wr(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_CIPHER_CCMP << 1 | 1u);
-
-    /* 5. WCID TX IV/EIV (0x6000 + Wcid*8 = 0x6008 / 0x600C), VERIFIED against the SDK's RTMPSetWcidSecurityInfo +
-     * AsicUpdateWCIDIVEIV: for AES-CCMP the IV MUST carry the ExtIV bit (0x20) in the KeyID octet, else the MAC emits a
-     * CCMP header with ExtIV=0 and the AP drops the frame (this was the bug: we wrote 0, so rx_packets stayed at the 2
-     * EAPOL frames). Vendor value = ((KeyID<<6 | 0x20) << 24) | 1 = 0x20000001 for KeyID 0; EIV = 0. */
     fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1), 0x20000001u);
     fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1) + 4u, 0);
 }

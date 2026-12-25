@@ -496,9 +496,15 @@ struct plat_wifi_tkip_diag {
     uint32_t tx, tx_protected, tx_err, eapol_tx, eapol_len;
     int eapol_dma_err;
     uint32_t reject, last_info, last_body, last_data;
-    /* Clear-on-read MAC counters since the previous accepted read around a non-joined association attempt, when the
-     * joined-link quality sampler is off. No key material: first-try ACKs, retried ACKs, ACK-lost and RX overflow. */
+    uint32_t gtk_stage, gtk_wrapped, gtk_unwrapped;
+    /* Clear-on-read MAC counters since the previous accepted read around an association attempt and its M4-to-DHCP
+     * handoff, when the joined-link quality sampler is off. No key material: immediate/retry ACKs, ACK-lost, RX overflow. */
     uint32_t mac_delta, tx_ack_now, tx_rety_now, tx_lost_now, rx_over_now;
+    /* Categorical handoff evidence retained after its cleanup: management type/reason only, no packet contents. */
+    uint32_t link_on, link_lost, link_kind, link_reason, link_age_ms;
+    uint32_t link_rx, link_tx, link_protected_tx, data_rx, protected_rx, kept_rx;
+    /* Deterministic M4 MAC counters at LINK -> DHCP, before the tuning sampler starts clearing those registers. */
+    uint32_t m4_valid, m4_ack, m4_rety, m4_lost, m4_rx_over;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */

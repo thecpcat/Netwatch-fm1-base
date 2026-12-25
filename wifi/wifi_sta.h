@@ -30,7 +30,12 @@ struct wifi_sta_ptk {
 enum wifi_sta_tkip_diag {
     WIFI_STA_DIAG_PTK = 1u,
     WIFI_STA_DIAG_GTK = 2u,
-    WIFI_STA_DIAG_INSTALLED = 4u
+    WIFI_STA_DIAG_INSTALLED = 4u,
+    WIFI_STA_DIAG_FAILED = 8u,
+    WIFI_STA_DIAG_PAIR_HW = 16u,
+    WIFI_STA_DIAG_GROUP_HW = 32u,
+    WIFI_STA_GTK_EVER_ACCEPTED = 64u,
+    WIFI_STA_GTK_EVER_FAILED = 128u
 };
 
 struct wifi_sta_assoc_diag {
@@ -38,6 +43,18 @@ struct wifi_sta_assoc_diag {
     uint16_t status;
 };
 enum { WIFI_STA_ASSOC_ACCEPTED = 1, WIFI_STA_ASSOC_AP_STATUS, WIFI_STA_ASSOC_SHORT, WIFI_STA_ASSOC_ADDRESS };
+
+enum wifi_sta_tkip_gtk_stage {
+    WIFI_STA_GTK_UNWRAP_LENGTH = 1,
+    WIFI_STA_GTK_UNWRAP_RETURN,
+    WIFI_STA_GTK_AP_IE_LENGTH,
+    WIFI_STA_GTK_AP_IE_MISMATCH,
+    WIFI_STA_GTK_PADDING,
+    WIFI_STA_GTK_KDE_INCOMPLETE,
+    WIFI_STA_GTK_KDE_MISSING,
+    WIFI_STA_GTK_KDE_FLAGS,
+    WIFI_STA_GTK_KDE_REMAINING
+};
 
 struct wifi_sta {
     enum wifi_sta_state state;
@@ -65,7 +82,9 @@ struct wifi_sta {
     uint8_t gtk_ver;
     uint16_t mic_version;
     uint32_t tkip_reject, tkip_last_info, tkip_last_body, tkip_last_data;
+    uint32_t tkip_gtk_wrapped, tkip_gtk_unwrapped;
     uint32_t tkip_diag, tkip_m1, tkip_m2, tkip_m3, tkip_m4, tkip_m3_seen, tkip_group_rx, tkip_group_tx;
+    uint8_t tkip_gtk_stage;
     void (*rand)(uint8_t *out, uint8_t n); /* random bytes for the SNonce (firmware: ble_hw_rand) */
 };
 
