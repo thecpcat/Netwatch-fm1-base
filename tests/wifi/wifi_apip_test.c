@@ -126,6 +126,7 @@ int main(void)
         put32(f + off + 16, 0xFFFFFFFFu);
         put16(f + off + 20, 68); put16(f + off + 22, 67); put16(f + off + 24, 8 + 300);
         memcpy(f + off + 28, m, 300);
+        put16(f + off + 10, ip_chksum(f + off, 20));
         wifi_ap_dhcp_init(&dhcp, srv);
         r = wifi_ip_rx_frame(&wip, f, off + 28u + 300u, 1000, tx, &tx_len);
         check(r == 0 && srv_calls == 0, "DHCP request with no server hook: nothing sent");
@@ -208,6 +209,7 @@ int main(void)
             ic[8 + k] = (uint8_t)(0x40 + k);
         put16(ic + 2, 0);
         put16(ic + 2, ip_chksum(ic, 40));
+        put16(ip + 10, ip_chksum(ip, 20));
         check(apip_filter(req, o2 + 20u + 40u) == 1, "the early filter keeps a ping to our address");
         r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, &tx_len);
         check(r == 1 && tx_len == 32u + 20u + 40u, "ping: an echo reply of the same size");
@@ -223,7 +225,7 @@ int main(void)
         put32(ip + 16, AP_IP);
         wip.ap = 0;
         r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, &tx_len);
-        check(r != 1, "the station does not answer a ping");
+        check(r == 1 && tx[32 + 20] == 0, "the station now answers a valid ping");
         wip.ap = 1;
     }
 

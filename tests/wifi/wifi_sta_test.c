@@ -1009,6 +1009,7 @@ static void t_ip_arp_and_dhcp(void)
     frame_in[32 + 9] = 17;                          /* UDP */
     write_u32_be(frame_in + 32 + 12, 0xC0A80101u);  /* Src: 192.168.1.1 */
     write_u32_be(frame_in + 32 + 16, 0xC0A80196u);  /* Dst: 192.168.1.150 */
+    write_u16_be(frame_in + 32 + 10, ip_chksum(frame_in + 32, 20));
     write_u16_be(frame_in + 32 + 20, 67u);          /* Src Port: 67 */
     write_u16_be(frame_in + 32 + 22, 68u);          /* Dst Port: 68 */
     write_u16_be(frame_in + 32 + 24, 8 + 250);      /* UDP Len */
@@ -1038,6 +1039,8 @@ static void t_ip_arp_and_dhcp(void)
     dhcp[243] = 1;  dhcp[244] = 4; write_u32_be(dhcp + 245, 0xFFFFFF00u); /* Netmask 255.255.255.0 */
     dhcp[249] = 3;  dhcp[250] = 4; write_u32_be(dhcp + 251, 0xC0A80101u); /* Gateway */
     dhcp[255] = 255;                                /* End */
+    write_u16_be(frame_in + 32 + 10, 0);
+    write_u16_be(frame_in + 32 + 10, ip_chksum(frame_in + 32, 20));
 
     res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 256, 1000000, tx_buf, &tx_len);
     checks++;
@@ -1154,6 +1157,7 @@ static void t_ip_link_udp(void)
     frame_in[32 + 9] = 17;                          /* UDP */
     write_u32_be(frame_in + 32 + 12, 0xC0A80132u);  /* Src: 192.168.1.50 */
     write_u32_be(frame_in + 32 + 16, 0xE04C4E4Bu);  /* Dst: 224.76.78.75 */
+    write_u16_be(frame_in + 32 + 10, ip_chksum(frame_in + 32, 20));
     write_u16_be(frame_in + 32 + 20, 20809u);       /* Src Port */
     write_u16_be(frame_in + 32 + 22, 20808u);       /* Dst Port: 20808 */
     write_u16_be(frame_in + 32 + 24, 8 + 28);       /* UDP Len */

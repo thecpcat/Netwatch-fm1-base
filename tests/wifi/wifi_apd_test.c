@@ -257,6 +257,8 @@ static void dhcp_ping(const struct client *A)     /* section 6: DHCP, ARP, ping 
         ic[2] = ic[3] = 0;
         c = csum(ic, 24);
         ic[2] = (uint8_t)(c >> 8), ic[3] = (uint8_t)c;
+        c = csum(ip, 20);
+        ip[10] = (uint8_t)(c >> 8), ip[11] = (uint8_t)c;
     }
     mark = ntx;
     rx(f, off + 20u + 24u);
@@ -272,6 +274,10 @@ static void dhcp_ping(const struct client *A)     /* section 6: DHCP, ARP, ping 
     f[off + 16] = 224, f[off + 17] = 76, f[off + 18] = 78, f[off + 19] = 75;
     f[off + 20] = 20808 >> 8, f[off + 21] = 20808 & 255, f[off + 22] = 20808 >> 8, f[off + 23] = 20808 & 255, f[off + 25] = 8 + 4;
     memcpy(f + off + 28, "LINK", 4);
+    {
+        uint16_t c = csum(f + off, 20);
+        f[off + 10] = (uint8_t)(c >> 8), f[off + 11] = (uint8_t)c;
+    }
     rx(f, off + 20u + 12u);
     check(group_rx == 1u, "a datagram to the group from A reaches the app's port");
     /* a station we do not know sends data: told to join again (reason 7), once a second at most */
@@ -437,7 +443,11 @@ int main(void)
         f[off + 12] = 192, f[off + 13] = 168, f[off + 14] = 4, f[off + 15] = 2;
         f[off + 16] = 224, f[off + 17] = 76, f[off + 18] = 78, f[off + 19] = 75;
         f[off + 20] = 20808 >> 8, f[off + 21] = 20808 & 255, f[off + 22] = 20808 >> 8, f[off + 23] = 20808 & 255, f[off + 25] = 8 + 4;
-        memcpy(f + off + 28, "LINK", 4);              /* (on_group counts A's "LINK") */
+        memcpy(f + off + 28, "LINK", 4);
+        {
+            uint16_t c = csum(f + off, 20);
+            f[off + 10] = (uint8_t)(c >> 8), f[off + 11] = (uint8_t)c;
+        }
         mark = ntx;
         rx(f, off + 20u + 12u);
         e = &txlog[mark % TXMAX];

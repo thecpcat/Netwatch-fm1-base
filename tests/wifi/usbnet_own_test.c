@@ -427,6 +427,7 @@ int main(void)
 {
     static uint8_t e[700], e2[700];
     uint8_t icmp[12] = {8, 0, 0, 0, 0, 1, 0, 1, 'p', 'i', 'n', 'g'};
+    t16(icmp + 2, ip_chksum(icmp, sizeof icmp));
     uint32_t ip, n, n2, a0;
     fm1_fake_tx = on_air;
     fm1_fake_rx = hear;

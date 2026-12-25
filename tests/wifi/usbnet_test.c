@@ -129,6 +129,7 @@ static void test_computer(void)
     uint32_t n, w, ol;
     uint16_t seq = 7;
     uint8_t icmp[16] = {8, 0, 0, 0, 0x12, 0x34, 0, 1, 'p', 'i', 'n', 'g', '!', '!', '!', '!'};
+    wr16(icmp + 2, ip_chksum(icmp, sizeof icmp));
     static const uint8_t z6[6];
     /* ARP for the FM-1: the air gets it too (a unit could be asked), the IP layer answers on the cable from mac_l */
     n = arp(eth, BCAST, MAC, 1, MAC, COMP_IP, z6, LOCAL_IP);

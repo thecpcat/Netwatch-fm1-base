@@ -116,6 +116,15 @@ void wifi_ip_ibss_init(struct wifi_ip *wip, const uint8_t mac[6], const uint8_t 
     wip->ap = WIFI_IP_IBSS;
 }
 
+void wifi_ip_set_echo_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_ip_echo_event_t *event, void *ctx),
+                                    void *ctx)
+{
+    if (!wip)
+        return;
+    wip->echo_rx = fn;
+    wip->echo_ctx = ctx;
+}
+
 void wifi_ip_arp_learn(struct wifi_ip *wip, uint32_t ip, const uint8_t mac[6])
 {
     if (wip)
@@ -215,7 +224,6 @@ int wifi_ip_early_filter(const struct wifi_ip *wip, const uint8_t *frame, uint32
         if (proto == 2u)
             return 1;
 
-        /* ICMP echo request to our address (MODE AP answers a ping) */
         if (proto == 1u)
             return (our_ip != 0 && wip_read_u32_be(ip_pkt + 16) == our_ip);
 
@@ -511,6 +519,9 @@ static uint32_t build_arp_reply(struct wifi_ip *wip, const uint8_t *arp_req, uin
     return off + 28u;
 }
 
+static uint32_t build_icmp_echo_reply(struct wifi_ip *wip, const uint8_t *icmp, uint32_t n,
+                                      const uint8_t dst_mac[6], uint32_t dst_ip, uint8_t *tx_buf);
+
 int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, int64_t now_us, uint8_t *tx_buf, uint32_t *tx_len)
 {
     uint32_t hlen, eth_type;
@@ -565,33 +576,34 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
         proto = ip_hdr[9];
         src_ip = wip_read_u32_be(ip_hdr + 12);
 
-        if (len < hlen + 8u + ihl || ip_tot_len < ihl)
+        if (ihl < 20u || ip_tot_len < ihl || len < hlen + 8u + ip_tot_len)
             return -1;
+        if (ip_chksum(ip_hdr, ihl) != 0u)
+            return 0;
+        if ((wip_read_u16_be(ip_hdr + 6) & 0x3FFFu) != 0u)
+            return 0;
 
-        /* MODE AP: a ping to our address is answered (the quickest check of the whole path from a laptop) */
-        if (wip->ap && proto == 1u && wip_read_u32_be(ip_hdr + 16) == wip->ip && tx_buf && tx_len) {
+        if (proto == 1u && wip->ip && wip_read_u32_be(ip_hdr + 16) == wip->ip && tx_buf && tx_len) {
             const uint8_t *icmp = ip_hdr + ihl;
-            uint32_t n = ip_tot_len - ihl, off;
-            uint8_t *o;
-            if (n < 8u || n > 512u || icmp[0] != 8u || len < hlen + 8u + ihl + n)
+            uint32_t n = ip_tot_len - ihl;
+            *tx_len = 0;
+            if (n < 8u)
+                return -1;
+            if (icmp[0] != 8u || icmp[1] != 0u)
                 return 0;
-            off = build_80211_data_hdr(wip, frame + 10, 0x0800u, tx_buf);   /* (the sender's address: ToDS addr2) */
-            o = tx_buf + off;
-            memset(o, 0, 20);
-            o[0] = 0x45;
-            wip_write_u16_be(o + 2, (uint16_t)(20u + n));
-            wip_write_u16_be(o + 4, wip->tx_seq);
-            wip_write_u16_be(o + 6, 0x4000u);
-            o[8] = 64u;
-            o[9] = 1u;
-            wip_write_u32_be(o + 12, wip->ip);
-            wip_write_u32_be(o + 16, src_ip);
-            wip_write_u16_be(o + 10, ip_chksum(o, 20));
-            memcpy(o + 20, icmp, n);
-            o[20] = 0u;                                 /* echo reply */
-            o[22] = o[23] = 0;
-            wip_write_u16_be(o + 22, ip_chksum(o + 20, n));
-            *tx_len = off + 20u + n;
+            if (n > WIFI_IP_ICMP_MAX_LEN)
+                return -1;
+            if (ip_chksum(icmp, n) != 0u)
+                return 0;
+            if (wip->echo_rx) {
+                wifi_ip_echo_event_t ev;
+                ev.src_ip = src_ip;
+                ev.payload_len = (uint16_t)(n - 8u);
+                ev.sequence = wip_read_u16_be(icmp + 6);
+                ev.now_us = now_us;
+                wip->echo_rx(&ev, wip->echo_ctx);
+            }
+            *tx_len = build_icmp_echo_reply(wip, icmp, n, frame + 10, src_ip, tx_buf);
             return 1;
         }
 
@@ -705,6 +717,29 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
     }
 
     return 0;
+}
+
+static uint32_t build_icmp_echo_reply(struct wifi_ip *wip, const uint8_t *icmp, uint32_t n,
+                                      const uint8_t dst_mac[6], uint32_t dst_ip, uint8_t *tx_buf)
+{
+    uint32_t off = build_80211_data_hdr(wip, dst_mac, 0x0800u, tx_buf);
+    uint8_t *o = tx_buf + off;
+    memset(o, 0, 20);
+    o[0] = 0x45;
+    wip_write_u16_be(o + 2, (uint16_t)(20u + n));
+    wip_write_u16_be(o + 4, wip->tx_seq);
+    wip_write_u16_be(o + 6, 0x4000u);
+    o[8] = 64u;
+    o[9] = 1u;
+    wip_write_u32_be(o + 12, wip->ip);
+    wip_write_u32_be(o + 16, dst_ip);
+    wip_write_u16_be(o + 10, ip_chksum(o, 20));
+    memcpy(o + 20, icmp, n);
+    o[20] = 0u;
+    o[21] = 0u;
+    o[22] = o[23] = 0;
+    wip_write_u16_be(o + 22, ip_chksum(o + 20, n));
+    return off + 20u + n;
 }
 
 uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf)

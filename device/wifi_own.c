@@ -505,6 +505,9 @@ static void own_ip_attach(void)                   /* the app's ports and the gro
     wl.ip.protect = 1;                            /* (keys are in: the MAC encrypts what carries the Protected bit) */
     wl.ip.udp_rx = own_udp_rx;
     wl.ip.on_addr = own_on_addr;
+#ifdef APP_WIFI_HOOK
+    app_wifi_attach(&wl.ip);
+#endif
     for (i = 0; i < OWN_SOCKS; i++)
         if (own_sock[i].port)
             (void)wifi_ip_bind(&wl.ip, own_sock[i].port);

@@ -33,7 +33,8 @@ static struct {
     uint32_t frames_in, frames_out, dhcp_acks;
     uint8_t txb[AIR_FRAME];
 } air;
-static int air_rssi = -45;                        /* the signal the FM-1 hears every frame at ("wifi_air rssi N"; a good one) */
+static uint32_t air_echo_replies, air_echo_bad, air_echo_source, air_echo_payload;
+static int air_rssi = -45;
 static void air_queue(const uint8_t *f, uint32_t n)
 {
     if (n && n <= AIR_FRAME && fm1_fake_ch == air.ch && air.qw - air.qr >= AIR_Q)
@@ -218,6 +219,21 @@ static int air_tx(const uint8_t *f, uint32_t len, uint32_t wcid, uint32_t ack)  
             wifi_ip_arp_learn(&air.ip, (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15], f + 10);
         }
     }
+    if (air.keyed && air.ip.ip && len >= 60u &&
+        (f[0] & 0x0Cu) == 0x08u && (f[1] & 3u) == 1u && f[30] == 8u && f[41] == 1u) {
+        const uint8_t *ip = f + 32, *ping = ip + 20u;
+        uint32_t n = ((uint32_t)ip[2] << 8 | ip[3]);
+        if ((ip[0] & 0x0Fu) == 5u && n >= 28u && n <= len - 32u) {
+            if (n == air_echo_payload + 28u && memcmp(f + 16, air.bssid, 6) == 0 &&
+                wip_read_u32_be(ip + 16) == air_echo_source &&
+                wip_read_u32_be(ip + 12) == plat_wifi_addr() && ip_chksum(ip, 20) == 0u &&
+                ping[0] == 0u && ping[1] == 0u && ip_chksum(ping, n - 20u) == 0u &&
+                ping[4] == 0x12u && ping[5] == 0x34u && ping[6] == 0 && ping[7] == 7u)
+                air_echo_replies++;
+            else
+                air_echo_bad++;
+        }
+    }
     if (wifi_ip_rx_frame(&air.ip, f, len, own_us(), air.txb, &tl) == 1)
         air_queue(air.txb, tl);
     return 0;
@@ -265,9 +281,49 @@ static void wifi_own_forget(void)
 #endif
 }
 
+static void air_icmp_ping(unsigned payload)
+{
+    uint8_t f[640], ipv4[20 + 512];
+    uint32_t ip = plat_wifi_addr(), id = 0xC0A80102u;
+    unsigned i, n;
+    if (!air.ip.ip || !ip || payload > WIFI_IP_ICMP_MAX_LEN - 8u)
+        return;
+    memset(f, 0, sizeof f);
+    memset(ipv4, 0, sizeof ipv4);
+    f[0] = 0x08;
+    f[1] = 0x01;
+    memcpy(f + 4, air.bssid, 6);
+    memcpy(f + 16, air.bssid, 6);
+    f[24] = 0xAA; f[25] = 0xAA; f[26] = 3; f[30] = 8;
+    memcpy(f + 10, air.bssid, 6);
+    ipv4[0] = 0x45;
+    ipv4[2] = (uint8_t)((28u + payload) >> 8); ipv4[3] = (uint8_t)(28u + payload);
+    ipv4[8] = 64; ipv4[9] = 1;
+    ipv4[12] = (uint8_t)(id >> 24); ipv4[13] = (uint8_t)(id >> 16);
+    ipv4[14] = (uint8_t)(id >> 8); ipv4[15] = (uint8_t)id;
+    ipv4[16] = (uint8_t)(ip >> 24); ipv4[17] = (uint8_t)(ip >> 16);
+    ipv4[18] = (uint8_t)(ip >> 8); ipv4[19] = (uint8_t)ip;
+    ipv4[10] = (uint8_t)(ip_chksum(ipv4, 20) >> 8); ipv4[11] = (uint8_t)ip_chksum(ipv4, 20);
+    ipv4[20] = 8;
+    ipv4[24] = 0x12; ipv4[25] = 0x34; ipv4[27] = 7;
+    for (i = 0; i < payload; i++)
+        ipv4[28 + i] = (uint8_t)(i * 37u + 3u);
+    n = 28u + payload;
+    ipv4[22] = (uint8_t)(ip_chksum(ipv4 + 20, n - 20u) >> 8);
+    ipv4[23] = (uint8_t)ip_chksum(ipv4 + 20, n - 20u);
+    memcpy(f + 32, ipv4, n);
+    air_echo_source = id;
+    air_echo_payload = payload;
+    air_queue(f, 32u + n);
+}
+
 /* the script's commands (host/plat_host.c): 1 = handled */
 static int air_cmd(const char *cmd, const char *a, const char *b, const char *c)
 {
+    if (!strcmp(cmd, "wifi_ping")) {
+        air_icmp_ping((unsigned)atoi(a));
+        return 1;
+    }
     if (!strcmp(cmd, "wifi_net")) {               /* wifi_net NAME PASS [CH] | wifi_net off */
         if (!strcmp(a, "off"))
             air_net(0, 0, 0);
@@ -412,6 +468,10 @@ static int air_expect(const char *what, int *got)
                !strcmp(k, "agc") ? t.agc_gain : !strcmp(k, "slow") ? t.rate_slow : !strcmp(k, "kbps") ? t.tx_kbps :
                !strcmp(k, "falls") ? (int)t.falls : !strcmp(k, "fast") ? (int)t.fast : -9999;
     }
+    else if (!strcmp(what, "air_echo_replies"))
+        *got = (int)air_echo_replies;
+    else if (!strcmp(what, "air_echo_bad"))
+        *got = (int)air_echo_bad;
     else if (!strcmp(what, "wifi_q_on"))          /* measuring now (someone asked in the last 15 s); asks nothing itself */
         *got = oq.on;
     else if (!strncmp(what, "wifi_q_", 7)) {      /* plat_wifi_quality: wifi_q_ok, _rssi, _kbps, _tx, _retry_pct, _lost_pct, _over, _secs */

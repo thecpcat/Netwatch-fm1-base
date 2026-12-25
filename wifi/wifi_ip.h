@@ -23,6 +23,14 @@
 #define WIFI_IP_PORTS 4u                    /* UDP ports bound at once */
 #define WIFI_IP_IBSS 2u
 #define WIFI_IP_DHCP_REST_US 10000000   /* no address after the Discovers: this long, then they start again (never for good) */
+#define WIFI_IP_ICMP_MAX_LEN 512u
+
+typedef struct {
+    uint32_t src_ip;
+    uint16_t payload_len;
+    uint16_t sequence;
+    int64_t now_us;
+} wifi_ip_echo_event_t;
 
 enum wifi_ip_dhcp_state {
     WIFI_IP_DHCP_IDLE = 0,
@@ -58,6 +66,8 @@ struct wifi_ip {
                    const uint8_t *p, uint32_t n);
     void (*on_addr)(void *ctx, uint32_t ip);   /* DHCP bound: our address */
     void *ctx;                             /* for both */
+    void (*echo_rx)(const wifi_ip_echo_event_t *event, void *ctx);
+    void *echo_ctx;
     struct wifi_arp_entry arp_tbl[4];
     uint16_t tx_seq;                       /* 802.11 sequence counter */
     uint8_t protect;                       /* 1: our data frames carry the Protected bit (keys installed: the MAC encrypts) */
@@ -95,6 +105,9 @@ uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf);
 
 /* Periodic timer polling (DHCP timeouts / retransmissions). Returns frame length written to tx_buf if transmit needed. */
 uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf);
+
+void wifi_ip_set_echo_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_ip_echo_event_t *event, void *ctx),
+                                    void *ctx);
 
 /* Fast early drop filter (Optimist's docs/LINK-DESIGN.md §2.7).
  * Call immediately after RX DMA (or after decryption).

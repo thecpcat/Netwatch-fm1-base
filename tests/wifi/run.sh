@@ -8,7 +8,8 @@
 set -u
 cd "$(dirname "$0")/../.."
 CC="${CC:-cc}"
-PY="${PYTHON:-python3}"
+PY="${PYTHON:-$(pwd)/.venv/bin/python}"
+[ -x "$PY" ] || PY=python3
 OUT="${OUT:-template/build/tests/wifi}"
 FAIL=0
 mkdir -p "$OUT"
@@ -37,6 +38,7 @@ t() {   # t NAME SOURCE [FLAGS...]: build SOURCE with FLAGS as NAME and run it
         FAIL=1
     fi
 }
+t icmp_ip icmp_ip_test.c wifi/wifi_ip.c
 t wifi_sta wifi_sta_test.c            # WPA2: SHA-1, HMAC, PBKDF2, AES, key wrap, PTK, the 4-way, key install, the IP layer
 t wifi_ap wifi_ap_test.c              # the authenticator (the host's simulated access point) against the station
 t wifi_apip wifi_apip_test.c          # the IP layer as an access point (the simulated one's): FromDS, ARP, DHCP, ping
