@@ -352,10 +352,11 @@ int main(void)
         said_n = 0;
         m3_again(3);
         run(5u);
-        check(wc.st == WC_LINK && said_n == 32u + 99u && said[32 + 5] == 3 && said[32 + 6] == 0x01 && said[32 + 16] == 3 &&
+        check(wc.st == WC_LINK && said_n == 32u + 99u && said[32 + 5] == 3 && said[32 + 6] == 0x09 && said[32 + 16] == 3 &&
               !said[32 + 7] && !said[32 + 8],
               "Message 3 again before DHCP: Message 4 again");
-        check(wl.m4_generated == 1u && wl.m4_tx_calls == 1u && wl.m4_tx_dma_ok == 1u && !wl.m4_key_len,
+        check(wl.m4_generated == 1u && wl.m4_tx_calls == 1u && wl.m4_tx_dma_ok == 1u && !wl.m4_key_len &&
+              wl.m4_info == 0x309u,
               "M4 generation and successful DMA submission are counted independently of MAC ACKs");
         fm1_fake_ok = 1;
         fm1_fake_rty = fm1_fake_fail = fm1_fake_rx_over = 0;
@@ -369,7 +370,7 @@ int main(void)
         m3_again(4);
         run(5u);
         check(said_n == 32u + 99u && said[32 + 16] == 4 && wl.m4_generated == 2u && wl.m4_tx_calls == 2u &&
-              wl.m4_tx_dma_ok == 1u && !wl.m4_key_len, "Message 3 again during DHCP: failed M4 DMA submission is not a MAC ACK");
+              wl.m4_tx_dma_ok == 1u && !wl.m4_key_len && wl.m4_info == 0x309u, "Message 3 again during DHCP: failed M4 DMA submission is not a MAC ACK");
         tx_result = 0;
         {
             uint8_t dea[26] = {0xC0u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

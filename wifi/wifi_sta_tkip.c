@@ -241,10 +241,10 @@ void wifi_sta_tkip_install_hw_keys(const struct wifi_sta *sta)
     wt_install_group(sta);
 }
 
-static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t *out, int second)
+static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t *out, int kind)
 {
-    uint32_t n = second ? 99u + sta->rsn_len : 99u;
-    uint32_t info = sta->mic_version | 0x100u | (second ? 0x8u : 0x200u);
+    uint32_t n = kind == 1 ? 99u + sta->rsn_len : 99u;
+    uint32_t info = sta->mic_version | 0x100u | (kind == 0 ? 0x208u : kind == 1 ? 0x8u : 0x200u);
     if (n > WIFI_STA_EAPOL_MAX)
         return 0;
     memset(out, 0, n);
@@ -255,7 +255,7 @@ static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t 
     wt_w16(out + 7u, 0u);
     wt_w16(out + 5u, info);
     memcpy(out + 9u, in + 9u, 8u);
-    if (second) {
+    if (kind == 1) {
         memcpy(out + 17u, sta->snonce, 32u);
         wt_w16(out + 97u, sta->rsn_len);
         memcpy(out + 99u, sta->rsn, sta->rsn_len);
@@ -423,7 +423,7 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
         sta->tkip_group_rx++;
         sta->replay_cnt = replay;
     }
-    *out_len = wt_reply(sta, pkt, out, 0);
+    *out_len = wt_reply(sta, pkt, out, 2);
     wc_wipe(gtk, sizeof gtk);
     if (!*out_len)
         return -1;

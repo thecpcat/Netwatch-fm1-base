@@ -503,7 +503,7 @@ struct plat_wifi_tkip_diag {
     /* Categorical handoff evidence retained after its cleanup: management type/reason only, no packet contents. */
     uint32_t link_on, link_lost, link_kind, link_reason, link_age_ms;
     uint32_t link_rx, link_tx, link_protected_tx, data_rx, protected_rx, kept_rx;
-    uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len;
+    uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len, m4_info;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */

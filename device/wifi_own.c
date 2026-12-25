@@ -339,7 +339,7 @@ static struct {
     struct wifi_sta sta;                          /* the joined station (its keys are installed in the MAC) */
     struct wifi_ip ip;
     uint32_t n_rx, n_kept, n_tx, n_tx_protected, n_tx_err;
-    uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len;
+    uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len, m4_info;
     struct plat_wifi_arp_diag arp;
 #if FM1B_WIFI_AP
     uint8_t ap;                                   /* MODE AP: the service is the access point's (wifi_own_ap.c) */
@@ -504,6 +504,7 @@ static void wl_m4_send(uint32_t len, uint32_t generated)
     uint32_t tx_before = wl.n_tx;
     wl.m4_generated += generated;
     wl.m4_tx_calls++;
+    wl.m4_info = (uint32_t)own_frame()[37] << 8 | own_frame()[38];
     wl.m4_key_len = (uint32_t)own_frame()[39] << 8 | own_frame()[40];
     wl_send(len);
     wl.m4_tx_dma_ok += wl.n_tx == tx_before + 1u;
@@ -1099,6 +1100,7 @@ static void wc_m4_send(uint32_t len, uint32_t generated)
 {
     wl.m4_generated += generated;
     wl.m4_tx_calls++;
+    wl.m4_info = (uint32_t)own_frame()[37] << 8 | own_frame()[38];
     wl.m4_key_len = (uint32_t)own_frame()[39] << 8 | own_frame()[40];
     wl.m4_tx_dma_ok += wc_send(len) == 0;
 }
@@ -1214,7 +1216,7 @@ static void wc_start_auth(void)
         wc_fail(WCF_KEY);
         return;
     }
-    wl.m4_generated = wl.m4_tx_calls = wl.m4_tx_dma_ok = wl.m4_key_len = 0;
+    wl.m4_generated = wl.m4_tx_calls = wl.m4_tx_dma_ok = wl.m4_key_len = wl.m4_info = 0;
     wc.sta.state = WIFI_STA_STATE_AUTH;
     wc.tries = 0;
     wc_to(WC_PRE);
@@ -1666,6 +1668,7 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->m4_tx_calls = wl.m4_tx_calls;
     d->m4_tx_dma_ok = wl.m4_tx_dma_ok;
     d->m4_key_len = wl.m4_key_len;
+    d->m4_info = wl.m4_info;
     return 1;
 }
 int plat_wifi_state(void)
