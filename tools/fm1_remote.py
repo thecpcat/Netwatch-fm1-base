@@ -80,7 +80,8 @@ import fm1ports
 BTN = ["FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "PLAY", "REC", "OCT-", "OCT+"]
 ENC = ["SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"]
 LC, LG, LW, SR = [0x7D, 0x4C, 0x43], [0x7D, 0x4C, 0x47], [0x7D, 0x4C, 0x57], [0x7D, 0x53, 0x52]
-WIFI_OP = {"on": 1, "off": 2, "scan": 3, "status": 4, "saved": 5, "forget": 6, "join": 7, "found": 8, "tune": 9, "diag": 10}
+WIFI_OP = {"on": 1, "off": 2, "scan": 3, "status": 4, "saved": 5, "forget": 6, "join": 7, "found": 8, "tune": 9, "diag": 10,
+           "arp": 12}
 
 
 def tune_mask(arg: str) -> int:
@@ -408,7 +409,7 @@ class FM1:
             elif c == "wifi":
                 op = WIFI_OP.get(a)
                 if op is None:
-                    raise SystemExit(f"wifi {a!r}: on, off, scan, status, found, saved, join, forget, diag")
+                    raise SystemExit(f"wifi {a!r}: on, off, scan, status, found, saved, join, forget, diag, arp")
                 data, used = [], 2
                 if a == "forget":
                     data, used = [int(b)], 3

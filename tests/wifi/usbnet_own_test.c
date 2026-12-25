@@ -55,6 +55,7 @@ static void run(uint32_t n_ms)                    /* the main loop: a pass every
 /* ---- the air: what the radio sent, and a frame to hear */
 static uint8_t air_last[700];
 static uint32_t air_n, air_len;
+static int air_error;
 static struct {
     uint8_t w, d[640];
     uint32_t n;
@@ -72,6 +73,8 @@ static int on_air(const uint8_t *frame, uint32_t len, uint32_t wcid, uint32_t ac
     air_n++;
     air_len = len < sizeof air_last ? len : sizeof air_last;
     memcpy(air_last, frame, air_len);
+    if (air_error)
+        return -1;
     return 0;
 }
 static uint8_t heard[700];
@@ -345,9 +348,94 @@ static void fake_join(void)                       /* the station "joined": the r
     wifi_ip_arp_learn(&wl.ip, PR_IP, PRMAC);
     wl.joined = wl.on = 1;
     wl.lost = 0;
+    memset(&wl.arp, 0, sizeof wl.arp);
     wc.st = WC_UP;
     wl.t_heard = ms;
     own_on_addr(0, RT_IP);
+}
+static uint32_t sta_arp(uint32_t target)
+{
+    memset(heard, 0, 60);
+    heard[0] = 0x08;
+    heard[1] = 0x42;
+    memcpy(heard + 4, BCAST, 6);
+    memcpy(heard + 10, wl.sta.bssid, 6);
+    memcpy(heard + 16, PRMAC, 6);
+    memcpy(heard + 24, (const uint8_t[]){0xAA, 0xAA, 3, 0, 0, 0, 8, 6}, 8);
+    heard[32] = 0;
+    heard[33] = 1;
+    heard[34] = 8;
+    heard[35] = 0;
+    heard[36] = 6;
+    heard[37] = 4;
+    heard[39] = 1;
+    memcpy(heard + 40, PRMAC, 6);
+    t32(heard + 46, PR_IP);
+    t32(heard + 56, target);
+    return 60;
+}
+static uint32_t sta_echo(void)
+{
+    uint32_t i;
+    memcpy(heard + 4, wl.sta.mac, 6);
+    memcpy(heard + 30, (const uint8_t[]){8, 0}, 2);
+    memset(heard + 32, 0, 20);
+    heard[32] = 0x45;
+    t16(heard + 34, 84);
+    heard[40] = 64;
+    heard[41] = 1;
+    t32(heard + 44, PR_IP);
+    t32(heard + 48, RT_IP);
+    memset(heard + 52, 0, 8);
+    heard[52] = 8;
+    t16(heard + 56, 0x1234);
+    t16(heard + 58, 1);
+    for (i = 0; i < 56; i++)
+        heard[60 + i] = (uint8_t)(i * 37u + 3u);
+    t16(heard + 54, ip_chksum(heard + 52, 84));
+    t16(heard + 42, ip_chksum(heard + 32, 20));
+    return 116;
+}
+static void sta_arp_tests(void)
+{
+    struct plat_wifi_arp_diag d;
+    uint32_t i, mark, n;
+    heard_n = sta_arp(RT_IP);
+    run(1);
+    for (i = 0; i < af_n; i++)
+        if (afq[i].n == 60u && afq[i].d[30] == 8u && afq[i].d[31] == 6u && afq[i].d[39] == 2u)
+            break;
+    check(i < af_n && afq[i].w == 1u && (afq[i].d[1] & 0x40u) &&
+          !memcmp(afq[i].d + 16, PRMAC, 6) && (wip_read_u32_be(afq[i].d + 46) == RT_IP) &&
+          wip_read_u32_be(afq[i].d + 56) == PR_IP && !memcmp(afq[i].d + 40, wl.sta.mac, 6),
+          "a Protected broadcast ARP request: a Protected unicast reply at WCID 1");
+    check(plat_wifi_arp_diag(&d) == 1 && !memcmp(d.mac, wl.sta.mac, 6) && d.radio == 1u && d.radio_group == 1u &&
+          d.data == 1u && d.protected == 1u && d.kept == 1u && d.parsed == 1u && d.target == 1u &&
+          d.built == 1u && d.tx_call == 1u && d.tx_ok == 1u && d.tx_err == 0,
+          "ARP diagnostics: all stages once, no frame contents");
+    heard_n = sta_arp(RT_IP);
+    air_error = 1;
+    mark = af_n;
+    run(1);
+    air_error = 0;
+    check(af_n == mark + 1u && d.tx_ok == 1u && plat_wifi_arp_diag(&d) && d.built == 2u && d.tx_call == 2u &&
+          d.tx_ok == 1u && d.tx_err == 1u, "ARP diagnostics: the MAC refusing a reply counted at transmit");
+    heard_n = sta_arp(PR_IP);
+    run(1);
+    check(plat_wifi_arp_diag(&d) && d.radio == 3u && d.radio_group == 3u && d.kept == 2u && d.target == 2u &&
+          d.built == 2u, "ARP for another address: no parser or reply count");
+    heard_n = sta_echo();
+    n = af_n;
+    run(1);
+    for (i = n; i < af_n; i++)
+        if (afq[i].n == 116u && afq[i].d[30] == 8u && afq[i].d[31] == 0 && afq[i].d[52] == 0)
+            break;
+    check(i < af_n && afq[i].w == 1u && !memcmp(afq[i].d + 16, PRMAC, 6) &&
+          (afq[i].d[1] & 0x40u), "a Protected unicast Echo Request: a matching Protected reply");
+    heard_n = sta_arp(RT_IP);
+    (void)wifi_ip_rx_frame(&wl.ip, heard, 59, own_us(), air_last, &mark);
+    check(plat_wifi_arp_diag(&d) && d.parsed == 2u && d.target == 2u && d.built == 2u,
+          "a truncated ARP produces no built reply");
 }
 static void legs_tests(void)
 {
@@ -359,6 +447,7 @@ static void legs_tests(void)
     plat_wifi_mode(WIFI_MODE_MAN);
     run(5);
     fake_join();
+    sta_arp_tests();
     plat_link_enable(1);
     run(5);
     check(plat_link_on() && wl.ip.ip == RT_IP, "a station joined, the cable's link up, no JANK: Link runs");

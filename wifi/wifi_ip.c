@@ -603,7 +603,7 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 ev.now_us = now_us;
                 wip->echo_rx(&ev, wip->echo_ctx);
             }
-            *tx_len = build_icmp_echo_reply(wip, icmp, n, frame + 10, src_ip, tx_buf);
+            *tx_len = build_icmp_echo_reply(wip, icmp, n, (frame[1] & 0x02u) ? frame + 16 : frame + 10, src_ip, tx_buf);
             return 1;
         }
 

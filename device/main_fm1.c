@@ -1285,6 +1285,31 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
         }
         break;
     }
+    case 12: {
+        struct plat_wifi_arp_diag d;
+        static const char *const D[] = {"rx ", " group ", " data ", " protected ", " kept ", " arp ", " target ",
+                                        " built ", " tx_call ", " tx_ok ", " tx_err "};
+        const uint32_t v[11] = {d.radio, d.radio_group, d.data, d.protected, d.kept, d.parsed,
+                                d.target, d.built, d.tx_call, d.tx_ok, d.tx_err};
+        if (!plat_wifi_arp_diag(&d))
+            break;
+        q = wifi_cat(b, "mac ", e);
+        wifi_hex(q, d.mac, 6, e);
+        wifi_line(b);
+        q = b;
+        for (i = 0; i < 5; i++) {
+            q = wifi_cat(q, D[i], e);
+            q = wifi_num(q, (int32_t)v[i], e);
+        }
+        wifi_line(b);
+        q = b;
+        for (i = 5; i < 11; i++) {
+            q = wifi_cat(q, D[i], e);
+            q = wifi_num(q, (int32_t)v[i], e);
+        }
+        wifi_line(b);
+        break;
+    }
 #endif
 #if FM1B_WIFI_OWN
     case 9:                                      /* the tuning's switches: 1 a, 2 b, 4 c, 8 f, 16 g (wifi/wifi_tune.h) */

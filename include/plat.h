@@ -480,6 +480,12 @@ struct plat_wifi_quality {
     uint16_t rx_over;                  /* frames the receiver dropped, its queue full (the main loop did not take them in time) */
     uint8_t secs;                      /* seconds in the window, 0..10 */
 };
+struct plat_wifi_arp_diag {
+    uint8_t mac[6];
+    uint32_t radio, data, kept, radio_group, protected;
+    uint32_t parsed, target, built, tx_call, tx_ok, tx_err;
+};
+int plat_wifi_arp_diag(struct plat_wifi_arp_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */
 /* The own stack's tuning (wifi/wifi_tune.h: each switch, its JieLi reference), four switches for an A/B on the FM-1, each
  * acting at once and kept in the Wi-Fi record: PLAT_WIFI_TUNE_CAL (a) the stored calibration (VM 187), _FILT (b) the

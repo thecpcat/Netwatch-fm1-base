@@ -320,6 +320,7 @@ static struct {
     struct wifi_sta sta;                          /* the joined station (its keys are installed in the MAC) */
     struct wifi_ip ip;
     uint32_t n_rx, n_kept, n_tx, n_tx_err;
+    struct plat_wifi_arp_diag arp;
 #if FM1B_WIFI_AP
     uint8_t ap;                                   /* MODE AP: the service is the access point's (wifi_own_ap.c) */
 #endif
@@ -525,6 +526,8 @@ static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /*
     uint8_t *txf = own_frame();
     int r;
     wl.n_rx++;
+    if (len >= 24u && (f[4] & 1u))
+        wl.arp.radio_group++;
     if (FM1B_WIFI_JANK && jn_beside_rx(f, len, rssi))
         return;                                   /* (a frame of JANK's group, heard beside the router link) */
     if (len >= 24u && !memcmp(f + 10, wl.sta.bssid, 6)) {   /* the AP: still there; told us to go? */
@@ -536,12 +539,16 @@ static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /*
     }
     if (len < 32u || (f[0] & 0x0Cu) != 0x08u)
         return;                                   /* (data frames only) */
+    wl.arp.data++;
+    if (f[1] & 0x40u)
+        wl.arp.protected++;
     hl = (f[0] & 0x80u) ? 26u : 24u;
     if (len < hl + 8u)
         return;
     if (!wifi_ip_early_filter(&wl.ip, f, len))
         return;
     wl.n_kept++;
+    wl.arp.kept++;
     if (f[hl + 6u] == 0x88u && f[hl + 7u] == 0x8Eu) {   /* EAPOL: a group rekey */
         r = wifi_sta_rx_frame(&wl.sta, f, len, txf, &tx_len);
         if (r == 1)
@@ -549,7 +556,25 @@ static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /*
         return;
     }
     r = wifi_ip_rx_frame(&wl.ip, f, len, now, txf, &tx_len);
-    if (r == 1)
+    if (f[hl + 6u] == 0x08u && f[hl + 7u] == 0x06u) {
+        uint32_t before = wl.n_tx_err;
+        if (r >= 0) {
+            wl.arp.parsed++;
+            if (len >= hl + 36u && f[hl + 14u] == 0 && f[hl + 15u] == 1 && wl.ip.ip &&
+                ((uint32_t)f[hl + 32u] << 24 | (uint32_t)f[hl + 33u] << 16 |
+                 (uint32_t)f[hl + 34u] << 8 | f[hl + 35u]) == wl.ip.ip)
+                wl.arp.target++;
+        }
+        if (r == 1) {
+            wl.arp.built++;
+            wl.arp.tx_call++;
+            wl_send(tx_len);
+            if (wl.n_tx_err != before)
+                wl.arp.tx_err++;
+            else
+                wl.arp.tx_ok++;
+        }
+    } else if (r == 1)
         wl_send(tx_len);
 }
 static void wl_poll(void)                         /* once a main-loop pass */
@@ -611,6 +636,7 @@ static void wl_start(void)                        /* the station is joined: DHCP
     wifi_ip_join(&wl.ip, own_group);
     wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_err = 0;
     wl.lost = 0;
+    memset(&wl.arp, 0, sizeof wl.arp);
     wl.t_heard = own_ms();
     wl_send(wifi_ip_dhcp_start(&wl.ip, own_frame()));
     wl.ip.dhcp_t0 = now;
@@ -1622,6 +1648,30 @@ void plat_wifi_rx(uint32_t *frames, int *rssi)
         *rssi = own_rx_rssi;
 }
 int plat_net_task(void (*fn)(void *), void *arg, const char *name) { (void)fn, (void)arg, (void)name; return -1; }
+int plat_wifi_arp_diag(struct plat_wifi_arp_diag *d) {
+    if (!d)
+        return 0;
+    memset(d, 0, sizeof *d);
+    own_mac(d->mac);
+    if (!wl.on || WL_JN)
+        return 0;
+#if FM1B_WIFI_AP
+    if (wl.ap)
+        return 0;
+#endif
+    d->radio = wl.n_rx;
+    d->data = wl.arp.data;
+    d->kept = wl.arp.kept;
+    d->radio_group = wl.arp.radio_group;
+    d->protected = wl.arp.protected;
+    d->parsed = wl.arp.parsed;
+    d->target = wl.arp.target;
+    d->built = wl.arp.built;
+    d->tx_call = wl.arp.tx_call;
+    d->tx_ok = wl.arp.tx_ok;
+    d->tx_err = wl.arp.tx_err;
+    return 1;
+}
 int plat_wifi_quality(struct plat_wifi_quality *q)
 {
     int ap = 0;
