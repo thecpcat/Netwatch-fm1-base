@@ -1227,7 +1227,24 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
 #if FM1B_WIFI_OWN
     case 10: {
         struct plat_wifi_assoc_diag d;
+        struct plat_wifi_ap a;
         int k;
+        for (i = 0; plat_wifi_found_ap(i, &a); i++) {
+            q = wifi_cat(b, "candidate ", e);
+            q = wifi_num(q, i, e);
+            q = wifi_cat(b, " ", e);
+            wifi_num(q, a.rssi, e);
+            wifi_line(b);
+            for (k = 0; k < a.rsn_len; k += 16) {
+                q = wifi_cat(b, "candidate_rsn ", e);
+                q = wifi_num(q, i, e);
+                q = wifi_cat(b, " ", e);
+                q = wifi_num(q, k, e);
+                q = wifi_cat(b, " ", e);
+                wifi_hex(q, a.rsn + k, a.rsn_len - k < 16u ? (uint32_t)(a.rsn_len - k) : 16u, e);
+                wifi_line(b);
+            }
+        }
         if (!plat_wifi_assoc_diag(&d))
             break;
         q = wifi_cat(b, "assoc ", e);
