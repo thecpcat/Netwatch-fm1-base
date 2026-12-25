@@ -29,9 +29,12 @@
 #include "fm1_wifi_wlc.h"                /* the coexistence controller's set-up words for fm1_wifi_up (JieLi's: Apache-2.0) */
 #endif
 #include "wifi_crypto.c"
+#define WIFI_STA_TKIP
+#include "wifi_tkip.c"
 #include "wifi_sta.c"
-#include "wifi_ip.c"
 #include "wifi_nets.c"
+#include "wifi_sta_tkip.c"
+#include "wifi_ip.c"
 #include "wifi_tune.c"                   /* the tuning's pure part (device/wifi_own_tune.c: the radio's) */
 #include "wifi_jank.c"                    /* MODE JANK's air */
 #if defined(PLAT_HOST) || FM1B_WIFI_AP
@@ -674,6 +677,7 @@ static struct {
     uint8_t st, fail, ch, tries;
     uint8_t scan_want;                            /* the app asks for scans (its list is on screen, nothing joined) */
     uint8_t saved_join;                           /* the join in hand uses a saved key (no password was typed) */
+    uint8_t tkip_allowed, tkip_attempt;
     uint8_t joined_slot;                          /* 1 + the saved slot joined (0: none) */
     uint8_t attempt;                              /* the join's attempt (1..WC_ATTEMPTS) */
     uint8_t scan_once;                            /* plat_wifi_scan: one sweep asked */
@@ -1039,7 +1043,20 @@ static void lg_poll(void)                         /* once a pass, after the grou
 static int wc_auto(void) { return wn_st.mode == WN_MODE_AUTO; }   /* (saved networks joined by themselves) */
 static int wc_mode_off(void) { uint8_t m = wn_st.mode; return m == WN_MODE_OFF || m == WN_MODE_AP || m == WN_MODE_AP_MAN; }   /* (JANK alone is WI-FI OFF: the manager rests) */
 static void wc_to(uint32_t st) { wc.st = (uint8_t)st; wc.t0 = own_ms(); }
-static void wc_fail(uint32_t why) { wc.fail = (uint8_t)why; wc.fails++; wc_to(WC_FAIL); wc.t_retry = own_ms(); }
+static void wc_fail(uint32_t why)
+{
+    struct wifi_sta *session = wl.joined ? &wl.sta : &wc.sta;
+    wifi_sta_clear_session_keys(session);
+    memset(&session->ptk, 0, sizeof session->ptk);
+    memset(session->gtk, 0, sizeof session->gtk);
+    session->gtk_present = 0;
+    session->gtk_id = 0;
+    wc.tkip_attempt = 0;
+    wc.fail = (uint8_t)why;
+    wc.fails++;
+    wc_to(WC_FAIL);
+    wc.t_retry = own_ms();
+}
 static void wc_send(uint32_t len) { own_tx(len, 1u, 1u); }
 static void wc_assoc_request(void)
 {
@@ -1080,7 +1097,7 @@ static void wc_leave(void)                        /* joined (UP, LINK): tell the
                                                    * first so the frame goes out plain; then the service stops */
 {
     if (wc.st == WC_UP || wc.st == WC_LINK) {
-        wifi_sta_clear_hw_keys();
+        wifi_sta_clear_session_keys(wl.joined ? &wl.sta : &wc.sta);
         wc_send(wifi_sta_build_deauth(&wc.sta, own_frame()));
     }
 #if FM1B_WIFI_AP
@@ -1097,6 +1114,8 @@ static void wc_enable(int on)
     if (!on) {
         wc_leave();
         wc.scan_want = 0;
+        wc.tkip_allowed = 0;
+        wc.tkip_attempt = 0;
         wc_to(WC_OFF);
         return;
     }
@@ -1109,7 +1128,9 @@ static void wc_join(const struct wn_ap *ap, const uint8_t *pmk, const char *pass
     if (wc.st == WC_OFF || wc.st == WC_RADIO)
         return;
     wc_leave();                                   /* (one AP at a time: the old one told) */
-    wifi_sta_clear_hw_keys();                     /* (the MAC as at boot: no key left from the last join) */
+    wc.tkip_attempt = wc.tkip_allowed;
+    wc.tkip_allowed = 0;
+    wifi_sta_clear_session_keys(&wc.sta);
     wc.ap = *ap;
     wc.attempt = 1;
     wc.assoc_sent = 0;
@@ -1133,6 +1154,10 @@ static void wc_start_auth(void)
     wifi_sta_init(&wc.sta, mac, own_rand);
     wifi_sta_set_pmk(&wc.sta, wc.pmk, wc.ap.ssid, wc.ap.ssid_len);
     wifi_sta_set_ap(&wc.sta, wc.ap.bssid);
+    if (wifi_sta_set_security(&wc.sta, wc.ap.rsn, wc.ap.rsn_len, wc.tkip_attempt)) {
+        wc_fail(WCF_KEY);
+        return;
+    }
     wc.sta.state = WIFI_STA_STATE_AUTH;
     wc.tries = 0;
     wc_to(WC_PRE);
@@ -1186,8 +1211,8 @@ static int wc_auto_pick(int *slot)                /* AUTO: the strongest AP of t
         int a;
         if (wn_st.n[i].used != 1u)
             continue;
-        a = wn_scan_best_for(&wc_tab, wn_st.n[i].ssid, wn_st.n[i].ssid_len);
-        if (a >= 0 && wc_tab.ap[a].sec == WN_SEC_PSK) {
+        a = wn_scan_best_suite_for(&wc_tab, wn_st.n[i].ssid, wn_st.n[i].ssid_len, wc.tkip_allowed);
+        if (a >= 0) {
             *slot = (int)i;
             return a;
         }
@@ -1211,8 +1236,7 @@ static void wc_scan_step(void)
     wc.t_retry = now;
     wc.scan_once = 0;
     if (wc_req.on) {                              /* a request by name: its strongest AP, or another sweep, or NOT FOUND */
-        a = wc_req.pass[0] ? wn_scan_best_psk_for(&wc_tab, wc_req.ssid, wc_req.ssid_len) :
-                             wn_scan_best_for(&wc_tab, wc_req.ssid, wc_req.ssid_len);
+        a = wn_scan_best_suite_for(&wc_tab, wc_req.ssid, wc_req.ssid_len, wc.tkip_allowed);
         if (a >= 0) {
             int sv = wn_find(&wn_st, wc_req.ssid, wc_req.ssid_len);
             char pw[64];                          /* (a copy: wc_join's wc_leave wipes wc_req, and the key job takes this one) */
@@ -1369,7 +1393,6 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
         break;
     case WC_UP:                                   /* (wl_poll serves the link) */
         if (wl.lost || now - wl.t_heard >= WC_LOST_MS) {   /* the AP went (out of reach, off) or sent us away */
-            wifi_sta_clear_hw_keys();
             wl_stop();
             wl.joined = 0;
             wc.joined_slot = 0;
@@ -1420,6 +1443,8 @@ static void wifi_poll(void)
 void plat_wifi_on(int on)                        /* (JieLi's API: on = AUTO unless a mode is set, off = MODE OFF) */
 {
     own_store_load();
+    if (!on)
+        wc.tkip_allowed = 0;
     if (on && wn_st.mode == WN_MODE_OFF)
         plat_wifi_mode(WIFI_MODE_AUTO);
     else if (!on && wn_st.mode != WN_MODE_OFF)
@@ -1438,6 +1463,10 @@ void plat_wifi_mode(int mode)                   /* the one-mode API: JANK (any o
         return;
     wn_st.mode = m;
     wn_set_jank(&wn_st, j);
+    if (m == WN_MODE_OFF) {
+        wc.tkip_allowed = 0;
+        wc.tkip_attempt = 0;
+    }
     own_store_changed();
 }
 int plat_wifi_set_jank(int on)                   /* JANK's switch alone (WI-FI's stays): 0, or -1 refused (WI-FI is the own network, or no JANK here) */
@@ -1491,6 +1520,16 @@ int plat_wifi_jank_stat(int i, uint32_t v[4])
 }
 int plat_wifi_fail(void) { return wc.fail; }
 uint32_t plat_wifi_fails(void) { return wc.fails; }
+int plat_wifi_tkip_on(int on)
+{
+    own_store_load();
+    if (wn_st.mode != WN_MODE_OFF || wc.st != WC_OFF)
+        return -1;
+    wc.tkip_allowed = (uint8_t)(on != 0);
+    wc.tkip_attempt = 0;
+    return 0;
+}
+int plat_wifi_get_tkip(void) { return wc.tkip_allowed; }
 int plat_wifi_state(void)
 {
     if (own_jank() && !wn_wifi_on(&wn_st))
@@ -1518,7 +1557,7 @@ int plat_wifi_assoc_diag(struct plat_wifi_assoc_diag *d)
     d->rsn_len = wc.ap.rsn_len;
     d->rsn_size = wc.ap.rsn_size;
     memcpy(d->rsn, wc.ap.rsn, d->rsn_len);
-    d->req_len = (uint8_t)wifi_sta_copy_rsn_ie(d->req, sizeof d->req);
+    d->req_len = (uint8_t)wifi_sta_copy_selected_rsn_ie(&wc.sta, d->req, sizeof d->req);
     return 1;
 }
 const char *plat_wifi_why(void)

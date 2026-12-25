@@ -1316,6 +1316,11 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
         if (n >= 5u)
             plat_wifi_tune_set(p[4] & 31u);   /* (wifi_tune.h WT_BITS) */
         break;
+    case 13:
+        if (n >= 5u && plat_wifi_tkip_on(p[4] & 1u))
+            wifi_cat(b, "security tkip: radio must be off", e);
+        wifi_line(b);
+        break;
 #endif
     default:
         break;

@@ -112,7 +112,7 @@ uint32_t wifi_ap_build_m1(struct wifi_ap *ap, uint8_t *tx_buf)
 int wifi_ap_rx_m2(struct wifi_ap *ap, const uint8_t *pkt, uint32_t len)
 {
     struct wifi_sta_ptk ptk;
-    uint8_t derived[48];
+    uint8_t derived[64];
     uint16_t body_len;
     uint8_t expected[16];
     uint32_t n;

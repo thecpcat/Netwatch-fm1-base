@@ -84,8 +84,11 @@ void wn_ap_forget(struct wn_store *s);                                          
 int wn_ap_set_channel(struct wn_store *s, uint32_t ch);                             /* 1..13, else -1 */
 
 /* ---- the access points heard */
+#define WN_CIPHER_TKIP 2u
+#define WN_CIPHER_CCMP 4u
 #define WN_SCAN_MAX 12u
-enum { WN_SEC_OTHER = 0, WN_SEC_PSK = 1, WN_SEC_OPEN = 2 };   /* PSK: WPA2-PSK, pairwise and group CCMP, PMF not required */
+enum { WN_SEC_OTHER = 0, WN_SEC_PSK = 1u, WN_SEC_OPEN = 2u, WN_SEC_TKIP = 4u };
+enum { WN_PS_CCMP = 1u, WN_PS_TKIP_CCMP = 2u, WN_PS_MIXED = 3u, WN_PS_TKIP = 4u };
 struct wn_ap {
     uint8_t bssid[6];
     uint8_t ch, ssid_len, sec;
@@ -108,4 +111,7 @@ int wn_scan_add(struct wn_scan *t, const struct wn_ap *ap);
 /* the table's rows, strongest first (the table itself is kept sorted) */
 int wn_scan_best_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len);   /* strongest AP of that SSID, or -1 */
 int wn_scan_best_psk_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len);
+int wn_rsn_suite(const uint8_t *ie, uint32_t n);
+int wn_rsn_select(const uint8_t *ie, uint32_t n, int allow_tkip, uint8_t *pairwise, uint8_t *group);
+int wn_scan_best_suite_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len, uint32_t allow);
 #endif

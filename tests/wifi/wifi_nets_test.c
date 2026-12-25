@@ -122,8 +122,8 @@ static void t_beacon(void)
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
     rsn[7] = 2;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn_len == sizeof RSN_PSK &&
-       !memcmp(ap.rsn, rsn, sizeof RSN_PSK) && ap.rsn[7] == 2, "TKIP group: captured and not joinable");
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_PSK && ap.rsn_len == sizeof RSN_PSK &&
+       !memcmp(ap.rsn, rsn, sizeof RSN_PSK) && ap.rsn[7] == 2, "TKIP group: RSN captured; actual selection is session-dependent");
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
     rsn[15] = 2;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
@@ -156,9 +156,9 @@ static void t_beacon(void)
     ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn_len == 0 && ap.rsn_size == 0,
        "truncated RSN body not read or presented as fully captured");
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
-    rsn[20] = 0xC0;
+    rsn[20] = 0x40;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn[20] == 0xC0,
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn[20] == 0x40,
        "PMF required: capability captured and not joinable");
     rsn[20] = 0x80;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);

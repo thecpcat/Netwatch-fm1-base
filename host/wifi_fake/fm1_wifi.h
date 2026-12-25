@@ -24,11 +24,14 @@
 #define FM1_WIFI_SKEY(i) (0x6C00u + 32u * (i))
 #define FM1_WIFI_SKEY_MODE 0x7000u
 #define FM1_WIFI_CIPHER_CCMP 4u
+#define FM1_WIFI_SIV(i) FM1_WIFI_IVEIV((i) + (4u - (i) % 4u))
+#define FM1_WIFI_SEIV(i) (FM1_WIFI_SIV(i) + 4u)
+#define FM1_WIFI_CIPHER_TKIP 2u
 
 static void (*fm1_fake_mac_wr)(uint32_t r, uint32_t v);
 static int (*fm1_fake_tx)(const uint8_t *frame, uint32_t len, uint32_t wcid, uint32_t ack);
 static int32_t (*fm1_fake_rx)(uint32_t *buf, uint32_t max);
-static uint32_t fm1_fake_ch = 1, fm1_fake_up;
+static uint32_t fm1_fake_ch = 1, fm1_fake_up, fm1_fake_skey_mode;
 static void wifi_sta_set_test_mac_wr(void (*fn)(uint32_t r, uint32_t v)) { fm1_fake_mac_wr = fn; }   /* (a test's) */
 
 #define FM1_WIFI_RX_FILTER_STA 0x17F97u
@@ -100,10 +103,14 @@ static inline uint32_t fm1_wifi_mac_rd(uint32_t r)
         uint32_t ok = fm1_fake_take(&fm1_fake_ok);
         return ok | fm1_fake_take(&fm1_fake_rty) << 16;
     }
+    if (r == FM1_WIFI_SKEY_MODE)
+        return fm1_fake_skey_mode;
     return 0;
 }
 static inline void fm1_wifi_mac_wr(uint32_t r, uint32_t v)
 {
+    if (r == FM1_WIFI_SKEY_MODE)
+        fm1_fake_skey_mode = v;
     if (fm1_fake_mac_wr)
         fm1_fake_mac_wr(r, v);
 }
@@ -113,6 +120,18 @@ static inline void fm1_wifi_key_wr(uint32_t r, const uint8_t *key)
     for (i = 0; i < 8u; i++)
         fm1_wifi_mac_wr(r + 4u * i, key && i < 4u ? (uint32_t)key[4 * i] | (uint32_t)key[4 * i + 1] << 8 |
                                                          (uint32_t)key[4 * i + 2] << 16 | (uint32_t)key[4 * i + 3] << 24 : 0u);
+}
+static inline void fm1_wifi_key_wr32(uint32_t r, const uint8_t *key)
+{
+    uint32_t i;
+    for (i = 0; i < 8u; i++)
+        fm1_wifi_mac_wr(r + 4u * i, key ? (uint32_t)key[4 * i] | (uint32_t)key[4 * i + 1] << 8 |
+                                           (uint32_t)key[4 * i + 2] << 16 | (uint32_t)key[4 * i + 3] << 24 : 0u);
+}
+static inline void fm1_wifi_siv_wr(uint32_t i, uint32_t iv, uint32_t eiv)
+{
+    fm1_wifi_mac_wr(0x6000u + 8u * (i + (4u - i % 4u)), iv);
+    fm1_wifi_mac_wr(0x6000u + 8u * (i + (4u - i % 4u)) + 4u, eiv);
 }
 static inline void fm1_wifi_addr_wr(uint32_t r, const uint8_t *mac, uint32_t hi_or)
 {

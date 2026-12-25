@@ -39,9 +39,12 @@ t() {   # t NAME SOURCE [FLAGS...]: build SOURCE with FLAGS as NAME and run it
     fi
 }
 t icmp_ip icmp_ip_test.c wifi/wifi_ip.c
+t tkip_kat tkip_kat.c                         # RC4/MD5/HMAC-MD5/Michael: published and incremental vectors
+t tkip_sta tkip_sta_test.c
 t wifi_sta wifi_sta_test.c            # WPA2: SHA-1, HMAC, PBKDF2, AES, key wrap, PTK, the 4-way, key install, the IP layer
 t wifi_ap wifi_ap_test.c              # the authenticator (the host's simulated access point) against the station
 t wifi_apip wifi_apip_test.c          # the IP layer as an access point (the simulated one's): FromDS, ARP, DHCP, ping
+t tkip_nets tkip_nets_test.c                   # RSN bounds, policy and cipher negotiation
 t wifi_nets wifi_nets_test.c          # the networks kept, the scan's table, the beacons' security
 t usbnet usbnet_test.c                # the USB network's frames (usb_net): the IP layer, the air of MODE JANK and the cable
 t usbnet_own usbnet_own_test.c -DPLAT_HOST -DFM1B_WIFI=1 -DFM1B_WIFI_OWN=1 -DFM1B_BLE=1 -DFM1B_USB_NET=1 -DFM1B_WIFI_JANK=1 -DFM1B_LINK=1 -Ilink   # .. its service in device/wifi_own.c: OFF, MODE JANK, a station

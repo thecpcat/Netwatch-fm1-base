@@ -222,39 +222,82 @@ void wn_scan_clear(struct wn_scan *t)
 static uint32_t wn_u16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 
 /* an RSN element's body (id 48) -> WN_SEC_PSK when it is WPA2-PSK with CCMP pairwise and group and PMF not required */
-static int wn_rsn_psk(const uint8_t *p, uint32_t n)
+static int wn_rsn_have(uint32_t n, uint32_t o, uint32_t need)
 {
-    static const uint8_t CCMP[4] = {0x00, 0x0F, 0xAC, 0x04}, PSK[4] = {0x00, 0x0F, 0xAC, 0x02};
-    uint32_t i, cnt, ok_pw = 0, ok_akm = 0, o = 2;
-    if (n < 8u || wn_u16(p) != 1u)                      /* version 1, group suite */
+    return o <= n && need <= n - o;
+}
+
+int wn_rsn_select(const uint8_t *ie, uint32_t n, int allow_tkip, uint8_t *pairwise, uint8_t *group)
+{
+    uint32_t o, count, i, pccmp = 0, ptkip = 0, psk = 0;
+    uint8_t pout, gout;
+    if (!ie || n < 22u || ie[0] != 48u || (uint32_t)ie[1] + 2u != n || wn_u16(ie + 2u) != 1u)
         return 0;
-    if (memcmp(p + 2, CCMP, 4))                         /* the group cipher must be CCMP: Link is multicast */
+    if (!memcmp(ie + 4u, "\0\17\254\4", 4u))
+        gout = WN_CIPHER_CCMP;
+    else if (!memcmp(ie + 4u, "\0\17\254\2", 4u))
+        gout = WN_CIPHER_TKIP;
+    else
         return 0;
-    o = 6;
-    cnt = wn_u16(p + o);
-    o += 2;
-    if (o + 4u * cnt + 2u > n)
+    o = 8u;
+    count = wn_u16(ie + o);
+    o += 2u;
+    if (!count || !wn_rsn_have(n, o, 4u * count))
         return 0;
-    for (i = 0; i < cnt; i++)
-        ok_pw |= !memcmp(p + o + 4u * i, CCMP, 4);
-    o += 4u * cnt;
-    cnt = wn_u16(p + o);
-    o += 2;
-    if (o + 4u * cnt > n)
+    for (i = 0; i < count; i++, o += 4u) {
+        if (!memcmp(ie + o, "\0\17\254\4", 4u))
+            pccmp = 1;
+        else if (!memcmp(ie + o, "\0\17\254\2", 4u))
+            ptkip = 1;
+    }
+    if (!wn_rsn_have(n, o, 2u))
         return 0;
-    for (i = 0; i < cnt; i++)
-        ok_akm |= !memcmp(p + o + 4u * i, PSK, 4);
-    o += 4u * cnt;
-    if (o + 2u <= n && (wn_u16(p + o) & 0x40u))         /* RSN capabilities: management frame protection required */
+    count = wn_u16(ie + o);
+    o += 2u;
+    if (!count || !wn_rsn_have(n, o, 4u * count))
         return 0;
-    return ok_pw && ok_akm;
+    for (i = 0; i < count; i++, o += 4u)
+        psk |= !memcmp(ie + o, "\0\17\254\2", 4u);
+    if (!psk || !wn_rsn_have(n, o, 2u) || (wn_u16(ie + o) & 0x40u))
+        return 0;
+    o += 2u;
+    if (o < n) {
+        if (!wn_rsn_have(n, o, 2u))
+            return 0;
+        count = wn_u16(ie + o);
+        o += 2u;
+        if (!wn_rsn_have(n, o, count * 16u))
+            return 0;
+        o += count * 16u;
+        if (o < n) {
+            if (!wn_rsn_have(n, o, 4u) || memcmp(ie + o, "\0\17\254\6", 4u))
+                return 0;
+            o += 4u;
+        }
+    }
+    if (o != n)
+        return 0;
+    pout = pccmp ? WN_CIPHER_CCMP : (allow_tkip && ptkip ? WN_CIPHER_TKIP : 0);
+    if ((!allow_tkip && gout == WN_CIPHER_TKIP) || (pout == WN_CIPHER_TKIP && gout == WN_CIPHER_CCMP) || !pout)
+        return 0;
+    if (pairwise)
+        *pairwise = pout;
+    if (group)
+        *group = gout;
+    return pout == WN_CIPHER_CCMP ? (gout == WN_CIPHER_CCMP ? WN_PS_CCMP : WN_PS_TKIP_CCMP) : WN_PS_TKIP;
+}
+
+int wn_rsn_suite(const uint8_t *ie, uint32_t n)
+{
+    return wn_rsn_select(ie, n, 1, 0, 0);
 }
 
 int wn_parse_beacon(const uint8_t *f, uint32_t len, uint8_t ch, int8_t rssi, struct wn_ap *out)
 {
     uint32_t i = 36, cap;
     const uint8_t *e;
-    int have_ssid = 0, rsn = 0;
+    int have_ssid = 0;
+    uint32_t suite = 0;
     if (len < 38u || (f[0] != 0x80u && f[0] != 0x50u))  /* beacon, probe response */
         return 0;
     memset(out, 0, sizeof *out);
@@ -278,17 +321,24 @@ int wn_parse_beacon(const uint8_t *f, uint32_t len, uint8_t ch, int8_t rssi, str
         } else if (id == 3u && l == 1u && b[0] >= 1u && b[0] <= 14u) {
             out->ch = b[0];                             /* DS parameter: the AP's own channel beats where we heard it */
         } else if (id == 48u) {
-            out->rsn_size = (uint16_t)(l + 2u);
-            out->rsn_len = l + 2u > sizeof out->rsn ? (uint8_t)sizeof out->rsn : (uint8_t)(l + 2u);
-            memcpy(out->rsn, e + i, out->rsn_len);
-            rsn = wn_rsn_psk(b, l);
-            out->sec = rsn ? WN_SEC_PSK : WN_SEC_OTHER;
+            if (l + 2u > sizeof out->rsn) {
+                out->rsn_size = l + 2u;
+                out->rsn_len = 0;
+                out->sec = WN_SEC_OTHER;
+                suite = 0;
+            } else {
+                out->rsn_size = l + 2u;
+                out->rsn_len = (uint8_t)(l + 2u);
+                memcpy(out->rsn, e + i, out->rsn_len);
+                suite = wn_rsn_select(e + i, l + 2u, 1, 0, 0);
+                out->sec = suite ? WN_SEC_PSK : WN_SEC_OTHER;
+            }
         }
         i += 2u + l;
     }
     if (!have_ssid)
         return 0;
-    if (out->sec == WN_SEC_OTHER && !rsn && !(cap & 0x10u))
+    if (out->sec == WN_SEC_OTHER && !suite && !(cap & 0x10u))
         out->sec = WN_SEC_OPEN;                         /* no RSN element and no privacy bit: open */
     return 1;
 }
@@ -334,9 +384,16 @@ int wn_scan_best_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len)
 }
 int wn_scan_best_psk_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len)
 {
+    return wn_scan_best_suite_for(t, ssid, len, 0);
+}
+
+int wn_scan_best_suite_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len, uint32_t allow)
+{
     uint32_t i;
     for (i = 0; i < t->n; i++)
-        if (t->ap[i].sec == WN_SEC_PSK && t->ap[i].ssid_len == len && !memcmp(t->ap[i].ssid, ssid, len))
+        if (t->ap[i].sec == WN_SEC_PSK && t->ap[i].ssid_len == len && !memcmp(t->ap[i].ssid, ssid, len) &&
+            (!t->ap[i].rsn_size || (t->ap[i].rsn_len == t->ap[i].rsn_size &&
+                                   wn_rsn_select(t->ap[i].rsn, t->ap[i].rsn_len, allow, 0, 0))))
             return (int)i;
     return -1;
 }

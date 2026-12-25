@@ -115,6 +115,46 @@ static void reboot(void)                          /* a power-on: WiFi's state an
     ms = 0;
 }
 
+static void tkip_lifecycle(void)
+{
+    struct wn_ap ap;
+    uint8_t pmk[32] = {0};
+    reboot();
+    check(!plat_wifi_get_tkip() && plat_wifi_tkip_on(0) == 0 && !plat_wifi_get_tkip(), "TKIP defaults off and accepts explicit off");
+    check(plat_wifi_tkip_on(1) == 0 && plat_wifi_get_tkip(), "TKIP requests exactly one radio-on join");
+    plat_wifi_mode(WIFI_MODE_MAN);
+    check(plat_wifi_tkip_on(0) < 0 && plat_wifi_tkip_on(1) < 0 && plat_wifi_get_tkip(), "TKIP refused live on or off");
+    plat_wifi_mode(WIFI_MODE_OFF);
+    run(20u);
+    check(!plat_wifi_get_tkip() && !plat_wifi_tkip_on(1), "TKIP radio-off reset and re-arm");
+    plat_wifi_mode(WIFI_MODE_MAN);
+    run(WC_RADIO_MS + 100u);
+    memset(&ap, 0, sizeof ap);
+    ap.sec = WN_SEC_PSK;
+    memcpy(ap.ssid, "test", 4u);
+    ap.ssid_len = 4u;
+    memcpy(ap.rsn, "\x30\x14\x01\x00\x00\x0f\xac\x02\x01\x00\x00\x0f\xac\x02\x01\x00\x00\x0f\xac\x02\x00\x00", 22u);
+    ap.rsn_len = ap.rsn_size = 22u;
+    wc_join(&ap, pmk, 0);
+    check(!plat_wifi_get_tkip() && wc.tkip_attempt == 1u, "join consumes request but keeps retry selection");
+    run(600u);
+    check(wc.sta.group == WN_CIPHER_TKIP && wc.sta.pairwise == WN_CIPHER_TKIP && wc.sta.mic_version == 1u,
+          "join derives the selected TKIP station policy");
+    wc.tkip_attempt = 0;
+    wc_start_auth();
+    check(wc.st == WC_FAIL && wc.fail == WCF_KEY, "default disallows later TKIP join after request consumed");
+    memset(wl.sta.ptk.kck, 0x5Au, sizeof wl.sta.ptk.kck);
+    memset(wl.sta.ptk.kek, 0x5Au, sizeof wl.sta.ptk.kek);
+    memset(wl.sta.gtk, 0x5Au, sizeof wl.sta.gtk);
+    wl.sta.gtk_present = 1;
+    wl.joined = 1;
+    wc.sta.group = 0;
+    wc_fail(WCF_HS);
+    check(!wl.sta.ptk.kck[0] && !wl.sta.ptk.kek[0] && !wl.sta.gtk[0] && !wl.sta.gtk_present,
+          "manager failure clears attached session keys");
+    wl.joined = 0;
+}
+
 int main(void)
 {
     fm1_fake_tx = count_tx;

@@ -6,7 +6,7 @@
 #ifndef WIFI_STA_H
 #define WIFI_STA_H
 #include <stdint.h>
-#include "wifi_crypto.h"
+#include "wifi_tkip.h"
 
 #define WIFI_STA_SSID_MAX 32u
 #define WIFI_STA_EAPOL_MAX 256u
@@ -24,7 +24,7 @@ enum wifi_sta_state {
 struct wifi_sta_ptk {
     uint8_t kck[16];                       /* Key Confirmation Key (EAPOL MIC) */
     uint8_t kek[16];                       /* Key Encryption Key (AES unwrap) */
-    uint8_t tk[16];                        /* Temporal Key (CCMP pairwise key) */
+    uint8_t tk[32];                        /* Temporal encryption and TKIP RX/TX MIC keys */
 };
 
 struct wifi_sta_assoc_diag {
@@ -43,12 +43,21 @@ struct wifi_sta {
     uint8_t snonce[32];                    /* Station Nonce */
     uint8_t anonce[32];                    /* AP Nonce */
     struct wifi_sta_ptk ptk;               /* Derived PTK */
-    uint8_t gtk[16];                       /* Group Temporal Key */
+    uint8_t gtk[32];
     uint8_t gtk_id;                        /* GTK Key ID (1..3) */
     uint64_t replay_cnt;                   /* Last seen replay counter */
     uint16_t aid;                          /* Assigned Association ID */
     uint16_t tx_seq;                       /* Transmit sequence counter */
     struct wifi_sta_assoc_diag assoc_diag;
+    uint32_t pairwise;
+    uint32_t group;
+    uint8_t rsn[64];
+    uint32_t rsn_len;
+    uint8_t ap_rsn[64];
+    uint32_t ap_rsn_len;
+    uint8_t gtk_present;
+    uint8_t gtk_ver;
+    uint16_t mic_version;
     void (*rand)(uint8_t *out, uint8_t n); /* random bytes for the SNonce (firmware: ble_hw_rand) */
 };
 
@@ -58,6 +67,10 @@ void wifi_sta_set_pmk(struct wifi_sta *sta, const uint8_t pmk[32], const uint8_t
 void wifi_sta_set_ap(struct wifi_sta *sta, const uint8_t bssid[6]);
 void wifi_sta_derive_ptk(const uint8_t pmk[32], const uint8_t spa[6], const uint8_t aa[6],
                          const uint8_t snonce[32], const uint8_t anonce[32], uint8_t ptk[48]);
+void wifi_sta_derive_ptk_ext(const uint8_t pmk[32], const uint8_t spa[6], const uint8_t aa[6],
+                             const uint8_t snonce[32], const uint8_t anonce[32], uint8_t *ptk, uint32_t len);
+int wifi_sta_tkip_mic(const struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uint8_t mic[16]);
+int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uint8_t *out, uint32_t *out_len);
 
 /* Feed a received EAPOL-Key packet. If a response packet (M2 or M4) is produced, returns 1
  * and writes length into tx_len; returns 0 if consumed with no response, -1 on error. */
@@ -66,6 +79,7 @@ int wifi_sta_rx_eapol(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, ui
 /* Install derived PTK and GTK into RT3070 MAC hardware tables (0x1800, 0x4000, 0x6000, 0x6800, 0x6C00, 0x7000). */
 void wifi_sta_install_hw_keys(const struct wifi_sta *sta);
 void wifi_sta_clear_hw_keys(void);                 /* WCID 1 back to no cipher, no key (before a join, on leaving) */
+void wifi_sta_clear_session_keys(const struct wifi_sta *sta);
 uint32_t wifi_sta_build_deauth(struct wifi_sta *sta, uint8_t *tx_buf);   /* leaving: reason 3 */
 
 /* 802.11 Authentication Frame: builds Open System Auth (Seq 1) frame. Returns frame byte count. */
@@ -78,6 +92,7 @@ int wifi_sta_parse_auth_resp(const struct wifi_sta *sta, const uint8_t *frame, u
 uint32_t wifi_sta_build_assoc_req(struct wifi_sta *sta, uint8_t *tx_buf);
 
 uint32_t wifi_sta_copy_rsn_ie(uint8_t *out, uint32_t cap);
+uint32_t wifi_sta_copy_selected_rsn_ie(const struct wifi_sta *sta, uint8_t *out, uint32_t cap);
 
 /* Parses 802.11 Assoc Response from AP (Status 0, records AID). Returns 0 on success, -1 on error. */
 int wifi_sta_parse_assoc_resp(struct wifi_sta *sta, const uint8_t *frame, uint32_t len);

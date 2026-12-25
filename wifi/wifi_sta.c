@@ -68,8 +68,8 @@ void wifi_sta_set_ap(struct wifi_sta *sta, const uint8_t bssid[6])
     sta->state = WIFI_STA_STATE_WAIT_M1;
 }
 
-void wifi_sta_derive_ptk(const uint8_t pmk[32], const uint8_t spa[6], const uint8_t aa[6],
-                         const uint8_t snonce[32], const uint8_t anonce[32], uint8_t ptk[48])
+void wifi_sta_derive_ptk_ext(const uint8_t pmk[32], const uint8_t spa[6], const uint8_t aa[6],
+                             const uint8_t snonce[32], const uint8_t anonce[32], uint8_t *ptk, uint32_t len)
 {
     uint8_t data[76];
     const uint8_t *min_mac, *max_mac;
@@ -96,7 +96,13 @@ void wifi_sta_derive_ptk(const uint8_t pmk[32], const uint8_t spa[6], const uint
     memcpy(data + 12, min_nonce, 32);
     memcpy(data + 44, max_nonce, 32);
 
-    wc_prf(pmk, 32, "Pairwise key expansion", data, 76, ptk, 48);
+    wc_prf(pmk, 32, "Pairwise key expansion", data, 76, ptk, len);
+}
+
+void wifi_sta_derive_ptk(const uint8_t pmk[32], const uint8_t spa[6], const uint8_t aa[6],
+                         const uint8_t snonce[32], const uint8_t anonce[32], uint8_t ptk[48])
+{
+    wifi_sta_derive_ptk_ext(pmk, spa, aa, snonce, anonce, ptk, 48u);
 }
 
 /* the SNonce: from the caller's random source (the firmware: the radio's, ble_hw_rand), never a predictable sequence */
@@ -455,8 +461,13 @@ uint32_t wifi_sta_build_assoc_req(struct wifi_sta *sta, uint8_t *tx_buf)
     off += sizeof(ext_rates);
 
     /* Tag 48 (0x30): RSN IE (22 bytes) */
-    memcpy(tx_buf + off, sta_rsn_ie, sizeof(sta_rsn_ie));
-    off += sizeof(sta_rsn_ie);
+    if (sta->rsn_len) {
+        memcpy(tx_buf + off, sta->rsn, sta->rsn_len);
+        off += sta->rsn_len;
+    } else {
+        memcpy(tx_buf + off, sta_rsn_ie, sizeof(sta_rsn_ie));
+        off += sizeof(sta_rsn_ie);
+    }
 
     return off;
 }
@@ -567,7 +578,9 @@ int wifi_sta_rx_frame(struct wifi_sta *sta, const uint8_t *frame, uint32_t len, 
         uint8_t eapol_resp[WIFI_STA_EAPOL_MAX];
         uint32_t eapol_resp_len = 0;
 
-        int res = wifi_sta_rx_eapol(sta, eapol_pkt, eapol_len, eapol_resp, &eapol_resp_len);
+        int res = sta->pairwise == 2u || sta->group == 2u
+                          ? wifi_sta_tkip_rx(sta, eapol_pkt, eapol_len, eapol_resp, &eapol_resp_len)
+                          : wifi_sta_rx_eapol(sta, eapol_pkt, eapol_len, eapol_resp, &eapol_resp_len);
         if (res == 1 && tx_buf && tx_len) {
             *tx_len = wifi_sta_encap_eapol(sta, eapol_resp, eapol_resp_len, tx_buf);
             return 1;
@@ -575,6 +588,19 @@ int wifi_sta_rx_frame(struct wifi_sta *sta, const uint8_t *frame, uint32_t len, 
         return res;
     }
 }
+
+#ifndef WIFI_STA_TKIP
+__attribute__((weak)) int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uint8_t *out, uint32_t *out_len)
+{
+    (void)sta;
+    (void)pkt;
+    (void)len;
+    (void)out;
+    if (out_len)
+        *out_len = 0;
+    return -1;
+}
+#endif
 
 int wifi_sta_get_mac(const uint8_t *vm, uint8_t mac[6])
 {

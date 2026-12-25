@@ -27,6 +27,8 @@ or by a program (an agent). Needs mido with python-rtmidi.
     release-all                             every button and key up, MASTER the pot's own
     wifi on | wifi off | wifi scan          WiFi (a firmware with wifi = true): on, off, look for networks
     wifi status | wifi found | wifi saved   its state, network, address and signal; the networks the scan found;
+    wifi security tkip on | off            TKIP policy: explicit opt-in while radio is off;
+                                            applies to the next radio-on join cycle; no WPA1;
                                             the networks kept. The own stack, joined: a second status line,
                                             "q RSSI dBm RATEk tx N retried N lost N rxover N in Ss": the link over
                                             the last S seconds (10 at most); the first status starts the measuring,
@@ -81,7 +83,13 @@ BTN = ["FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "
 ENC = ["SELECT", "ALGO", "PRESET", "K1", "K2", "K3", "K4"]
 LC, LG, LW, SR = [0x7D, 0x4C, 0x43], [0x7D, 0x4C, 0x47], [0x7D, 0x4C, 0x57], [0x7D, 0x53, 0x52]
 WIFI_OP = {"on": 1, "off": 2, "scan": 3, "status": 4, "saved": 5, "forget": 6, "join": 7, "found": 8, "tune": 9, "diag": 10,
-           "arp": 12}
+           "arp": 12, "security": 13}
+
+
+def security_value(args):
+    if len(args) != 2 or args[0] != "tkip" or args[1] not in ("on", "off"):
+        raise SystemExit("wifi security tkip on|off: explicit opt-in while Wi-Fi is off")
+    return int(args[1] == "on")
 
 
 def tune_mask(arg: str) -> int:
@@ -415,6 +423,8 @@ class FM1:
                     data, used = [int(b)], 3
                 elif a == "tune":
                     data, used = [tune_mask(b)], 3
+                elif a == "security":
+                    data, used = [security_value(args[i + 2:i + 4])], 4
                 elif a == "arp":
                     if b != "diag":
                         raise SystemExit("wifi arp diag: read the bounded ARP counters")

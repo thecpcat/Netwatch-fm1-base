@@ -313,9 +313,10 @@ void wc_aes128_decrypt(const uint8_t key[16], const uint8_t in[16], uint8_t out[
 int wc_aes_unwrap(const uint8_t kek[16], const uint8_t *in, uint32_t n, uint8_t *out)
 {
     uint8_t a[8], b[16];
-    uint32_t blocks = n / 8u - 1u, i, j, k;
-    if (n % 8u || n < 24u)
+    uint32_t blocks, i, j, k;
+    if (n < 24u || n % 8u || in == 0 || out == 0 || kek == 0)
         return 0;
+    blocks = n / 8u - 1u;
     for (i = 0; i < 8u; i++)
         a[i] = in[i];
     for (i = 0; i < blocks * 8u; i++)
