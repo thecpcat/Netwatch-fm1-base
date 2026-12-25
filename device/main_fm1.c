@@ -1232,15 +1232,21 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
         for (i = 0; plat_wifi_found_ap(i, &a); i++) {
             q = wifi_cat(b, "candidate ", e);
             q = wifi_num(q, i, e);
-            q = wifi_cat(b, " ", e);
-            wifi_num(q, a.rssi, e);
+            q = wifi_cat(q, " ", e);
+            q = wifi_num(q, a.rssi, e);
+            q = wifi_cat(q, " len ", e);
+            q = wifi_num(q, a.ssid_len, e);
+            q = wifi_cat(q, " sec ", e);
+            q = wifi_num(q, a.sec, e);
+            q = wifi_cat(q, " ", e);
+            wifi_hex(q, a.bssid, 6, e);
             wifi_line(b);
             for (k = 0; k < a.rsn_len; k += 16) {
                 q = wifi_cat(b, "candidate_rsn ", e);
                 q = wifi_num(q, i, e);
-                q = wifi_cat(b, " ", e);
+                q = wifi_cat(q, " ", e);
                 q = wifi_num(q, k, e);
-                q = wifi_cat(b, " ", e);
+                q = wifi_cat(q, " ", e);
                 wifi_hex(q, a.rsn + k, a.rsn_len - k < 16u ? (uint32_t)(a.rsn_len - k) : 16u, e);
                 wifi_line(b);
             }
