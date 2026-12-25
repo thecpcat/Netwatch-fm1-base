@@ -77,6 +77,8 @@ int wifi_sta_parse_auth_resp(const struct wifi_sta *sta, const uint8_t *frame, u
 /* 802.11 Association Request Frame: builds Assoc Req with SSID, Rates, Ext Rates, RSN IE. Returns frame byte count. */
 uint32_t wifi_sta_build_assoc_req(struct wifi_sta *sta, uint8_t *tx_buf);
 
+uint32_t wifi_sta_copy_rsn_ie(uint8_t *out, uint32_t cap);
+
 /* Parses 802.11 Assoc Response from AP (Status 0, records AID). Returns 0 on success, -1 on error. */
 int wifi_sta_parse_assoc_resp(struct wifi_sta *sta, const uint8_t *frame, uint32_t len);
 

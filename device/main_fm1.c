@@ -1074,6 +1074,18 @@ static char *wifi_num(char *q, int32_t v, char *end)
     *q = 0;
     return q;
 }
+static char *wifi_hex(char *q, const uint8_t *p, uint32_t n, char *end)
+{
+    static const char HEX[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+    char h[2] = {0, 0};
+    while (n--) {
+        h[0] = HEX[*p >> 4];
+        q = wifi_cat(q, h, end);
+        h[0] = HEX[*p++ & 15u];
+        q = wifi_cat(q, h, end);
+    }
+    return q;
+}
 static int wifi_frame(const uint8_t *p, uint32_t n)
 {
     static const char *const ST[] = {"off", "starting", "on", "joining", "address", "connected", "failed"};
@@ -1212,20 +1224,14 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
             wifi_line(b);
         }
         break;
+#if FM1B_WIFI_OWN
     case 10: {
-        static const char HEX[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
         struct plat_wifi_assoc_diag d;
-        char h[2] = {0, 0};
         int k;
         if (!plat_wifi_assoc_diag(&d))
             break;
         q = wifi_cat(b, "assoc ", e);
-        for (k = 0; k < 6; k++) {
-            h[0] = HEX[d.bssid[k] >> 4];
-            q = wifi_cat(q, h, e);
-            h[0] = HEX[d.bssid[k] & 15u];
-            q = wifi_cat(q, h, e);
-        }
+        q = wifi_hex(q, d.bssid, 6, e);
         q = wifi_cat(q, " sent ", e);
         q = wifi_num(q, d.sent, e);
         q = wifi_cat(q, " rx ", e);
@@ -1235,8 +1241,28 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
         q = wifi_cat(q, " parser ", e);
         q = wifi_num(q, d.result, e);
         wifi_line(b);
+        q = wifi_cat(b, "security ", e);
+        q = wifi_num(q, d.sec, e);
+        q = wifi_cat(q, " rsn_size ", e);
+        q = wifi_num(q, d.rsn_size, e);
+        q = wifi_cat(q, " rsn_len ", e);
+        q = wifi_num(q, d.rsn_len, e);
+        q = wifi_cat(q, " req_len ", e);
+        q = wifi_num(q, d.req_len, e);
+        wifi_line(b);
+        for (k = 0; k < d.rsn_len; k += 30) {
+            q = wifi_cat(b, "rsn ", e);
+            wifi_hex(q, d.rsn + k, d.rsn_len - k < 30u ? (uint32_t)(d.rsn_len - k) : 30u, e);
+            wifi_line(b);
+        }
+        for (k = 0; k < d.req_len; k += 30) {
+            q = wifi_cat(b, "req ", e);
+            wifi_hex(q, d.req + k, d.req_len - k < 30u ? (uint32_t)(d.req_len - k) : 30u, e);
+            wifi_line(b);
+        }
         break;
     }
+#endif
 #if FM1B_WIFI_OWN
     case 9:                                      /* the tuning's switches: 1 a, 2 b, 4 c, 8 f, 16 g (wifi/wifi_tune.h) */
         if (n >= 5u)

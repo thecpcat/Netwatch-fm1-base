@@ -112,35 +112,64 @@ static void t_beacon(void)
     uint32_t n;
     n = build(f, RSN_PSK, sizeof RSN_PSK, 0x0411);
     ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.ssid_len == 4u && !memcmp(ap.ssid, "mots", 4) && ap.ch == 11u &&
-           ap.rssi == -50 && ap.bssid[5] == 0x60 && ap.sec == WN_SEC_PSK,
-       "a WPA2-PSK beacon: SSID, DS channel wins over the listening channel, RSSI, BSSID, joinable");
+       ap.rssi == -50 && ap.bssid[5] == 0x60 && ap.sec == WN_SEC_PSK && ap.rsn_len == sizeof RSN_PSK &&
+       ap.rsn_size == sizeof RSN_PSK && !memcmp(ap.rsn, RSN_PSK, sizeof RSN_PSK), "compatible RSN captured exactly");
     n = build(f, 0, 0, 0x0401);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OPEN, "no RSN, no privacy bit: open");
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OPEN && ap.rsn_len == 0 && ap.rsn_size == 0,
+       "no RSN, no privacy bit: open");
     n = build(f, 0, 0, 0x0411);
     ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER, "privacy bit without an RSN element (WEP): not joinable");
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
-    rsn[7] = 2;                                          /* group cipher TKIP */
+    rsn[7] = 2;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER, "a TKIP group: not joinable (Link is multicast)");
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn_len == sizeof RSN_PSK &&
+       !memcmp(ap.rsn, rsn, sizeof RSN_PSK) && ap.rsn[7] == 2, "TKIP group: captured and not joinable");
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
-    rsn[19] = 8;                                         /* AKM SAE only (WPA3) */
+    rsn[15] = 2;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER, "WPA3-SAE only: not joinable");
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn[15] == 2,
+       "TKIP pairwise: captured and not joinable");
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
-    rsn[20] = 0xC0;                                      /* RSN capabilities: MFPR + MFPC */
+    rsn[19] = 8;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER, "PMF required: not joinable");
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn[19] == 8, "WPA3-SAE only: not joinable");
     memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
-    rsn[20] = 0x80;                                      /* MFPC only (capable, not required): joinable */
+    rsn[1] = 24;
+    rsn[14] = 2;
+    memcpy(rsn + 20, RSN_PSK + 18, 4);
+    rsn[20] = 0;
+    rsn[21] = 0x0F;
+    rsn[22] = 0xAC;
+    rsn[23] = 8;
+    rsn[24] = rsn[25] = 0;
+    n = build(f, rsn, 26, 0x0411);
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_PSK && ap.rsn_len == 26 &&
+       !memcmp(ap.rsn, rsn, 26), "mixed PSK and SAE AKMs: compatible, whole IE captured");
+    memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
+    rsn[8] = 2;
     n = build(f, rsn, sizeof RSN_PSK, 0x0411);
-    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_PSK, "PMF capable but not required: joinable");
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn_len == sizeof RSN_PSK &&
+       !memcmp(ap.rsn, rsn, sizeof RSN_PSK), "bad pairwise count: raw IE retained, incompatible");
+    memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
+    rsn[1] = 30;
+    n = build(f, rsn, sizeof RSN_PSK, 0x0411);
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn_len == 0 && ap.rsn_size == 0,
+       "truncated RSN body not read or presented as fully captured");
+    memcpy(rsn, RSN_PSK, sizeof RSN_PSK);
+    rsn[20] = 0xC0;
+    n = build(f, rsn, sizeof RSN_PSK, 0x0411);
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_OTHER && ap.rsn[20] == 0xC0,
+       "PMF required: capability captured and not joinable");
+    rsn[20] = 0x80;
+    n = build(f, rsn, sizeof RSN_PSK, 0x0411);
+    ok(wn_parse_beacon(f, n, 6, -50, &ap) && ap.sec == WN_SEC_PSK && ap.rsn[20] == 0x80,
+       "PMF capable but not required: joinable");
     {
-        uint8_t hid[] = {0, 0};                          /* a hidden network: an empty SSID */
+        uint8_t hid[] = {0, 0};
         n = beacon(f, 0x61, 0x0411, hid, sizeof hid);
         ok(!wn_parse_beacon(f, n, 6, -50, &ap), "a hidden SSID is not listed");
-        hid[0] = 0, hid[1] = 0;
     }
-    f[0] = 0x40;                                         /* a probe request is not an AP */
+    f[0] = 0x40;
     n = build(f, RSN_PSK, sizeof RSN_PSK, 0x0411);
     f[0] = 0x40;
     ok(!wn_parse_beacon(f, n, 6, -50, &ap), "not a beacon");
@@ -181,6 +210,30 @@ static void t_scan(void)
     ok(wn_scan_best_for(&t, (const uint8_t *)"mots", 4) == 0 && t.ap[wn_scan_best_for(&t, (const uint8_t *)"mots", 4)].bssid[5] == 1,
        "the strongest AP of an SSID");
     ok(wn_scan_best_for(&t, (const uint8_t *)"nope", 4) == -1, "an SSID not heard");
+    wn_scan_clear(&t);
+    ap_of(&a, 50, "mots", -30);
+    a.sec = WN_SEC_OTHER;
+    wn_scan_add(&t, &a);
+    ap_of(&a, 51, "mots", -50);
+    a.sec = WN_SEC_OPEN;
+    wn_scan_add(&t, &a);
+    ap_of(&a, 52, "mots", -70);
+    wn_scan_add(&t, &a);
+    ok(wn_scan_best_for(&t, (const uint8_t *)"mots", 4) == 0 && t.ap[0].bssid[5] == 50,
+       "unfiltered lookup still selects the strongest AP of any security");
+    ok(wn_scan_best_psk_for(&t, (const uint8_t *)"mots", 4) >= 0 &&
+       t.ap[wn_scan_best_psk_for(&t, (const uint8_t *)"mots", 4)].bssid[5] == 52,
+       "password selection skips stronger open and unsupported same-SSID APs");
+    wn_scan_clear(&t);
+    ap_of(&a, 50, "mots", -30);
+    a.sec = WN_SEC_OPEN;
+    wn_scan_add(&t, &a);
+    ok(wn_scan_best_psk_for(&t, (const uint8_t *)"mots", 4) == -1, "no compatible same-SSID AP is no candidate");
+    wn_scan_clear(&t);
+    for (i = 0; i < 3u; i++) {
+        ap_of(&a, (uint8_t)(i + 1u), i == 0u ? "mots" : i == 1u ? "other" : "mots", (int8_t)(-70 - 10 * (int)i));
+        wn_scan_add(&t, &a);
+    }
     for (i = 0; i < 20u; i++) {                          /* more than the table holds: the strongest stay */
         char nm[8];
         snprintf(nm, sizeof nm, "n%u", i);
@@ -192,7 +245,7 @@ static void t_scan(void)
         if (t.ap[i].rssi > t.ap[i - 1u].rssi)
             break;
     ok(i == t.n, "still sorted after overflow");
-    ok(t.ap[0].rssi == -40, "the strongest kept");
+    ok(t.ap[0].rssi == -62, "the strongest kept");
     ap_of(&a, 99, "weak", -120);
     ok(wn_scan_add(&t, &a) == 0 && t.n == WN_SCAN_MAX, "a weaker AP than all is refused when full");
 }

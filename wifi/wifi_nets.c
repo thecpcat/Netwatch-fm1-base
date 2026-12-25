@@ -278,6 +278,9 @@ int wn_parse_beacon(const uint8_t *f, uint32_t len, uint8_t ch, int8_t rssi, str
         } else if (id == 3u && l == 1u && b[0] >= 1u && b[0] <= 14u) {
             out->ch = b[0];                             /* DS parameter: the AP's own channel beats where we heard it */
         } else if (id == 48u) {
+            out->rsn_size = (uint16_t)(l + 2u);
+            out->rsn_len = l + 2u > sizeof out->rsn ? (uint8_t)sizeof out->rsn : (uint8_t)(l + 2u);
+            memcpy(out->rsn, e + i, out->rsn_len);
             rsn = wn_rsn_psk(b, l);
             out->sec = rsn ? WN_SEC_PSK : WN_SEC_OTHER;
         }
@@ -326,6 +329,14 @@ int wn_scan_best_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len)
     uint32_t i;
     for (i = 0; i < t->n; i++)                          /* (sorted: the first match is the strongest) */
         if (t->ap[i].ssid_len == len && !memcmp(t->ap[i].ssid, ssid, len))
+            return (int)i;
+    return -1;
+}
+int wn_scan_best_psk_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len)
+{
+    uint32_t i;
+    for (i = 0; i < t->n; i++)
+        if (t->ap[i].sec == WN_SEC_PSK && t->ap[i].ssid_len == len && !memcmp(t->ap[i].ssid, ssid, len))
             return (int)i;
     return -1;
 }

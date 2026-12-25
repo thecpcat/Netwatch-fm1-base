@@ -91,6 +91,9 @@ struct wn_ap {
     uint8_t ch, ssid_len, sec;
     int8_t rssi;                         /* the receive header's RSSI byte (dBm, signed) */
     uint8_t ssid[WN_SSID_MAX];
+    uint16_t rsn_size;
+    uint8_t rsn_len;
+    uint8_t rsn[64];
 };
 struct wn_scan {
     uint8_t n;
@@ -104,4 +107,5 @@ int wn_parse_beacon(const uint8_t *f, uint32_t len, uint8_t ch, int8_t rssi, str
 int wn_scan_add(struct wn_scan *t, const struct wn_ap *ap);
 /* the table's rows, strongest first (the table itself is kept sorted) */
 int wn_scan_best_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len);   /* strongest AP of that SSID, or -1 */
+int wn_scan_best_psk_for(const struct wn_scan *t, const uint8_t *ssid, uint32_t len);
 #endif

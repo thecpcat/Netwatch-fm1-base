@@ -1185,7 +1185,8 @@ static void wc_scan_step(void)
     wc.t_retry = now;
     wc.scan_once = 0;
     if (wc_req.on) {                              /* a request by name: its strongest AP, or another sweep, or NOT FOUND */
-        a = wn_scan_best_for(&wc_tab, wc_req.ssid, wc_req.ssid_len);
+        a = wc_req.pass[0] ? wn_scan_best_psk_for(&wc_tab, wc_req.ssid, wc_req.ssid_len) :
+                             wn_scan_best_for(&wc_tab, wc_req.ssid, wc_req.ssid_len);
         if (a >= 0) {
             int sv = wn_find(&wn_st, wc_req.ssid, wc_req.ssid_len);
             char pw[64];                          /* (a copy: wc_join's wc_leave wipes wc_req, and the key job takes this one) */
@@ -1481,11 +1482,17 @@ int plat_wifi_assoc_diag(struct plat_wifi_assoc_diag *d)
 {
     if (!d || !wc.ap.ssid_len)
         return 0;
+    memset(d, 0, sizeof *d);
     memcpy(d->bssid, wc.ap.bssid, 6);
     d->sent = wc.assoc_sent;
     d->rx = wc.assoc_diag.rx;
     d->result = wc.assoc_diag.result;
     d->status = wc.assoc_diag.status;
+    d->sec = wc.ap.sec;
+    d->rsn_len = wc.ap.rsn_len;
+    d->rsn_size = wc.ap.rsn_size;
+    memcpy(d->rsn, wc.ap.rsn, d->rsn_len);
+    d->req_len = (uint8_t)wifi_sta_copy_rsn_ie(d->req, sizeof d->req);
     return 1;
 }
 const char *plat_wifi_why(void)

@@ -432,8 +432,9 @@ uint32_t plat_wifi_fails(void);        /* failures since the start: a change is 
 struct plat_wifi_assoc_diag {
     uint8_t bssid[6];
     uint32_t sent;
-    uint8_t rx, result;
-    uint16_t status;
+    uint8_t rx, result, sec, rsn_len, req_len;
+    uint16_t status, rsn_size;
+    uint8_t rsn[64], req[22];
 };
 int plat_wifi_assoc_diag(struct plat_wifi_assoc_diag *d);
 struct plat_wifi_ap {                  /* an access point heard (wifi_nets.h struct wn_ap) */
@@ -441,6 +442,9 @@ struct plat_wifi_ap {                  /* an access point heard (wifi_nets.h str
     uint8_t ch, ssid_len, sec;         /* sec: PLAT_WIFI_SEC_* */
     int8_t rssi;
     uint8_t ssid[32];
+    uint16_t rsn_size;
+    uint8_t rsn_len;
+    uint8_t rsn[64];
 };
 enum { PLAT_WIFI_SEC_OTHER, PLAT_WIFI_SEC_PSK, PLAT_WIFI_SEC_OPEN };   /* PSK: WPA2-PSK with CCMP (the one joined) */
 int plat_wifi_found_ap(int i, struct plat_wifi_ap *a);   /* the scan's table, strongest first; 0 = none */

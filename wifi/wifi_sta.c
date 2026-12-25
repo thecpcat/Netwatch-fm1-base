@@ -416,6 +416,13 @@ uint32_t wifi_sta_build_deauth(struct wifi_sta *sta, uint8_t *tx_buf)
     return 26u;
 }
 
+uint32_t wifi_sta_copy_rsn_ie(uint8_t *out, uint32_t cap)
+{
+    if (out && cap >= sizeof(sta_rsn_ie))
+        memcpy(out, sta_rsn_ie, sizeof(sta_rsn_ie));
+    return sizeof(sta_rsn_ie);
+}
+
 uint32_t wifi_sta_build_assoc_req(struct wifi_sta *sta, uint8_t *tx_buf)
 {
     static const uint8_t rates[10] = {0x01, 0x08, 0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24};

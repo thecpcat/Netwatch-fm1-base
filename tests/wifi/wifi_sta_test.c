@@ -1246,14 +1246,23 @@ static void t_assoc_diagnostics(void)
     uint8_t bssid[6] = {0, 0x16, 0x70, 0x7e, 0x40, 0x80};
     uint8_t frame[64] = {0};
     uint8_t out[128];
+    uint8_t rsn[22];
     unsigned k;
     wifi_sta_init(&sta, mac, 0);
     wifi_sta_set_ap(&sta, bssid);
     sta.state = WIFI_STA_STATE_ASSOC;
+    k = wifi_sta_build_assoc_req(&sta, out);
+    checks++;
+    if (k != 68u || wifi_sta_copy_rsn_ie(rsn, sizeof rsn) != sizeof rsn ||
+        memcmp(out + 46, rsn, sizeof rsn) || wifi_sta_copy_rsn_ie(0, 0) != sizeof rsn ||
+        wifi_sta_copy_rsn_ie(rsn, sizeof rsn - 1u) != sizeof rsn) {
+        fails++;
+        printf("FAIL association RSN diagnostic / exact request IE\n");
+    }
     for (k = 0; k < 3u; k++)
         wifi_sta_build_assoc_req(&sta, out);
     checks++;
-    if (sta.assoc_diag.sent != 3u || sta.assoc_diag.rx) {
+    if (sta.assoc_diag.sent != 4u || sta.assoc_diag.rx) {
         fails++;
         printf("FAIL association request diag before a response\n");
     }
