@@ -1212,6 +1212,31 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
             wifi_line(b);
         }
         break;
+    case 10: {
+        static const char HEX[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+        struct plat_wifi_assoc_diag d;
+        char h[2] = {0, 0};
+        int k;
+        if (!plat_wifi_assoc_diag(&d))
+            break;
+        q = wifi_cat(b, "assoc ", e);
+        for (k = 0; k < 6; k++) {
+            h[0] = HEX[d.bssid[k] >> 4];
+            q = wifi_cat(q, h, e);
+            h[0] = HEX[d.bssid[k] & 15u];
+            q = wifi_cat(q, h, e);
+        }
+        q = wifi_cat(q, " sent ", e);
+        q = wifi_num(q, d.sent, e);
+        q = wifi_cat(q, " rx ", e);
+        q = wifi_num(q, d.rx, e);
+        q = wifi_cat(q, " status ", e);
+        q = wifi_num(q, d.status, e);
+        q = wifi_cat(q, " parser ", e);
+        q = wifi_num(q, d.result, e);
+        wifi_line(b);
+        break;
+    }
 #if FM1B_WIFI_OWN
     case 9:                                      /* the tuning's switches: 1 a, 2 b, 4 c, 8 f, 16 g (wifi/wifi_tune.h) */
         if (n >= 5u)

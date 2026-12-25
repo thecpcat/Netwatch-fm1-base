@@ -1239,6 +1239,59 @@ static void t_ip_dhcp_never_gives_up(void)
     }
 }
 
+static void t_assoc_diagnostics(void)
+{
+    struct wifi_sta sta;
+    uint8_t mac[6] = {2, 0, 0, 0, 0, 1};
+    uint8_t bssid[6] = {0, 0x16, 0x70, 0x7e, 0x40, 0x80};
+    uint8_t frame[64] = {0};
+    uint8_t out[128];
+    unsigned k;
+    wifi_sta_init(&sta, mac, 0);
+    wifi_sta_set_ap(&sta, bssid);
+    sta.state = WIFI_STA_STATE_ASSOC;
+    for (k = 0; k < 3u; k++)
+        wifi_sta_build_assoc_req(&sta, out);
+    checks++;
+    if (sta.assoc_diag.sent != 3u || sta.assoc_diag.rx) {
+        fails++;
+        printf("FAIL association request diag before a response\n");
+    }
+    frame[0] = 0x10;
+    memcpy(frame + 4, mac, 6);
+    memcpy(frame + 10, bssid, 6);
+    if (wifi_sta_parse_assoc_resp(&sta, frame, 24) != -1 || sta.assoc_diag.rx != 1u ||
+        sta.assoc_diag.result != WIFI_STA_ASSOC_SHORT || sta.assoc_diag.status != 0xFFFFu) {
+        fails++;
+        printf("FAIL association truncated-response diag\n");
+    }
+    checks++;
+    frame[4] ^= 1u;
+    if (wifi_sta_parse_assoc_resp(&sta, frame, 30) != -1 || sta.assoc_diag.result != WIFI_STA_ASSOC_ADDRESS ||
+        sta.assoc_diag.status != 0xFFFFu) {
+        fails++;
+        printf("FAIL association-address diag\n");
+    }
+    checks++;
+    frame[4] ^= 1u;
+    frame[26] = 17;
+    if (wifi_sta_parse_assoc_resp(&sta, frame, 30) != -1 || sta.assoc_diag.result != WIFI_STA_ASSOC_AP_STATUS ||
+        sta.assoc_diag.status != 17) {
+        fails++;
+        printf("FAIL association AP-status diag\n");
+    }
+    checks++;
+    frame[26] = 0;
+    frame[28] = 42;
+    frame[29] = 0xC0;
+    if (wifi_sta_rx_frame(&sta, frame, 30, out, &(uint32_t){0}) != 0 || sta.state != WIFI_STA_STATE_WAIT_M1 ||
+        sta.assoc_diag.result != WIFI_STA_ASSOC_ACCEPTED || sta.assoc_diag.status) {
+        fails++;
+        printf("FAIL association accepted diag / state\n");
+    }
+    checks++;
+}
+
 int main(void)
 {
     t_crypto();
@@ -1248,6 +1301,7 @@ int main(void)
     t_mgmt_framing();
     t_eapol_encap_and_full_join();
     t_mac_address_and_regs();
+    t_assoc_diagnostics();
     t_ip_early_filter();
     t_ip_arp_and_dhcp();
     t_ip_dhcp_never_gives_up();

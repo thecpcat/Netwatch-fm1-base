@@ -424,6 +424,8 @@ uint32_t wifi_sta_build_assoc_req(struct wifi_sta *sta, uint8_t *tx_buf)
 
     if (!sta || !tx_buf)
         return 0;
+    if (sta->assoc_diag.sent < 255u)
+        sta->assoc_diag.sent++;
     build_mgmt_hdr(sta, 0x00, tx_buf);
     off = 24;
 
@@ -455,13 +457,28 @@ uint32_t wifi_sta_build_assoc_req(struct wifi_sta *sta, uint8_t *tx_buf)
 int wifi_sta_parse_assoc_resp(struct wifi_sta *sta, const uint8_t *frame, uint32_t len)
 {
     uint16_t status;
-    if (parse_mgmt_resp(sta, frame, len, 0x10) != 0)
+    if (!sta || !frame)
         return -1;
-    /* Fixed parameters: Capability (24..25), Status (26..27), AID (28..29) */
+    if (len < 24u || (frame[0] & 0xFCu) != 0x10u)
+        return -1;
+    sta->assoc_diag.rx = 1;
+    sta->assoc_diag.status = 0xFFFFu;
+    if (len < 30u) {
+        sta->assoc_diag.result = WIFI_STA_ASSOC_SHORT;
+        return -1;
+    }
+    if (memcmp(frame + 4, sta->mac, 6) != 0 || memcmp(frame + 10, sta->bssid, 6) != 0) {
+        sta->assoc_diag.result = WIFI_STA_ASSOC_ADDRESS;
+        return -1;
+    }
     status = (uint16_t)frame[26] | ((uint16_t)frame[27] << 8);
-    if (status != 0)
+    sta->assoc_diag.status = status;
+    if (status != 0) {
+        sta->assoc_diag.result = WIFI_STA_ASSOC_AP_STATUS;
         return -1;
+    }
     sta->aid = ((uint16_t)frame[28] | ((uint16_t)frame[29] << 8)) & 0x3FFFu;
+    sta->assoc_diag.result = WIFI_STA_ASSOC_ACCEPTED;
     return 0;
 }
 

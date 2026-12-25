@@ -653,6 +653,8 @@ static struct {
     uint8_t scan_once;                            /* plat_wifi_scan: one sweep asked */
     uint32_t fails;                               /* failures since the start (plat_wifi_fails) */
     uint32_t t0, t_retry, sweeps;                 /* ms of this state's start / the last failure; scan sweeps done */
+    uint32_t assoc_sent;
+    struct wifi_sta_assoc_diag assoc_diag;
     struct wn_ap ap;                              /* the AP being joined */
     struct wifi_sta sta;
     struct wc_pmk_job job;
@@ -1013,6 +1015,11 @@ static int wc_mode_off(void) { uint8_t m = wn_st.mode; return m == WN_MODE_OFF |
 static void wc_to(uint32_t st) { wc.st = (uint8_t)st; wc.t0 = own_ms(); }
 static void wc_fail(uint32_t why) { wc.fail = (uint8_t)why; wc.fails++; wc_to(WC_FAIL); wc.t_retry = own_ms(); }
 static void wc_send(uint32_t len) { own_tx(len, 1u, 1u); }
+static void wc_assoc_request(void)
+{
+    wc.assoc_sent++;
+    wc_send(wifi_sta_build_assoc_req(&wc.sta, own_frame()));
+}
 static void wc_on_scan(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
 {
     struct wn_ap ap;
@@ -1079,6 +1086,8 @@ static void wc_join(const struct wn_ap *ap, const uint8_t *pmk, const char *pass
     wifi_sta_clear_hw_keys();                     /* (the MAC as at boot: no key left from the last join) */
     wc.ap = *ap;
     wc.attempt = 1;
+    wc.assoc_sent = 0;
+    memset(&wc.assoc_diag, 0, sizeof(wc.assoc_diag));
     if (pmk) {
         memcpy(wc.pmk, pmk, 32);
         wc.saved_join = 1;
@@ -1276,9 +1285,11 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
         break;
     case WC_AUTH:
         own_rx(wc_on_join, 24u);
+        if (wc.sta.assoc_diag.rx)
+            wc.assoc_diag = wc.sta.assoc_diag;
         if (wc.sta.state == WIFI_STA_STATE_ASSOC) {
             wc_to(WC_ASSOC);
-            wc_send(wifi_sta_build_assoc_req(&wc.sta, own_frame()));
+            wc_assoc_request();
             wc.tries = 1;
         } else if (now - wc.t0 >= WC_STEP_MS) {
             if (wc.tries >= WC_STEP_TRIES) {
@@ -1292,6 +1303,8 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
         break;
     case WC_ASSOC:
         own_rx(wc_on_join, 24u);
+        if (wc.sta.assoc_diag.rx)
+            wc.assoc_diag = wc.sta.assoc_diag;
         if (wc.sta.state >= WIFI_STA_STATE_WAIT_M1) {   /* (M1, even M3, may have come in the same pass: the HS step sees) */
             wc_to(WC_HS);
         } else if (now - wc.t0 >= WC_STEP_MS) {
@@ -1300,7 +1313,7 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
             } else {
                 wc.tries++;
                 wc.t0 = now;
-                wc_send(wifi_sta_build_assoc_req(&wc.sta, own_frame()));
+                wc_assoc_request();
             }
         }
         break;
@@ -1463,6 +1476,17 @@ int plat_wifi_state(void)
     case WC_FAIL: return WIFI_FAILED;
     default: return WIFI_JOINING;
     }
+}
+int plat_wifi_assoc_diag(struct plat_wifi_assoc_diag *d)
+{
+    if (!d || !wc.ap.ssid_len)
+        return 0;
+    memcpy(d->bssid, wc.ap.bssid, 6);
+    d->sent = wc.assoc_sent;
+    d->rx = wc.assoc_diag.rx;
+    d->result = wc.assoc_diag.result;
+    d->status = wc.assoc_diag.status;
+    return 1;
 }
 const char *plat_wifi_why(void)
 {

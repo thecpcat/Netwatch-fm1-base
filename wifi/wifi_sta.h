@@ -27,6 +27,12 @@ struct wifi_sta_ptk {
     uint8_t tk[16];                        /* Temporal Key (CCMP pairwise key) */
 };
 
+struct wifi_sta_assoc_diag {
+    uint8_t sent, rx, result;
+    uint16_t status;
+};
+enum { WIFI_STA_ASSOC_ACCEPTED = 1, WIFI_STA_ASSOC_AP_STATUS, WIFI_STA_ASSOC_SHORT, WIFI_STA_ASSOC_ADDRESS };
+
 struct wifi_sta {
     enum wifi_sta_state state;
     uint8_t mac[6];                        /* Station MAC address (SPA) */
@@ -42,6 +48,7 @@ struct wifi_sta {
     uint64_t replay_cnt;                   /* Last seen replay counter */
     uint16_t aid;                          /* Assigned Association ID */
     uint16_t tx_seq;                       /* Transmit sequence counter */
+    struct wifi_sta_assoc_diag assoc_diag;
     void (*rand)(uint8_t *out, uint8_t n); /* random bytes for the SNonce (firmware: ble_hw_rand) */
 };
 

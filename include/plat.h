@@ -429,6 +429,13 @@ enum { WIFI_FAIL_NONE, WIFI_FAIL_RADIO, WIFI_FAIL_NOT_FOUND, WIFI_FAIL_AUTH, WIF
 int plat_wifi_step(void);
 int plat_wifi_fail(void);
 uint32_t plat_wifi_fails(void);        /* failures since the start: a change is a new one */
+struct plat_wifi_assoc_diag {
+    uint8_t bssid[6];
+    uint32_t sent;
+    uint8_t rx, result;
+    uint16_t status;
+};
+int plat_wifi_assoc_diag(struct plat_wifi_assoc_diag *d);
 struct plat_wifi_ap {                  /* an access point heard (wifi_nets.h struct wn_ap) */
     uint8_t bssid[6];
     uint8_t ch, ssid_len, sec;         /* sec: PLAT_WIFI_SEC_* */
