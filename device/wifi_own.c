@@ -178,7 +178,7 @@ static int own_radio_up(void)
 static uint8_t *own_frame(void);
 static uint32_t own_tkip_tx, own_tkip_tx_protected, own_tx_err, own_eapol_tx, own_eapol_len;
 static int own_eapol_dma_err;
-static int own_tx(uint32_t len, uint32_t wcid, uint32_t ack)   /* wifi_txb's frame out */
+static int own_tx(uint32_t len, uint32_t wcid, uint32_t ack)
 {
     int dma;
     wt_prepare(len, wcid, ack);

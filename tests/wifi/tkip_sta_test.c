@@ -330,6 +330,12 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     check(sta.tkip_last_info == ((0x1380u | sta.mic_version) + (id << 4u)) && !sta.tkip_reject &&
           sta.tkip_last_body == n && sta.tkip_last_data == n - 99u, "nonsecret group input diagnostics");
     check(sta.gtk_id == id && !memcmp(sta.gtk, first, 32u), "group replacement accepted");
+    check((word[FM1_WIFI_SKEY_MODE / 4u] & (0xFu << (4u * id))) ==
+              FM1_WIFI_HW_CIPHER_TKIP << (4u * id) &&
+              (word[FM1_WIFI_SKEY_MODE / 4u] & 0xF00u) == 0x300u,
+          "replacement TKIP mode preserves the previous shared key mode");
+    check(!memcmp(r + 9u, g + 9u, 8u) && sta.replay_cnt == replay,
+          "group reply carries the authenticated replay counter");
     check(sta.tkip_group_rx == 1u && sta.tkip_group_tx == 1u, "accepted group diagnostic counts");
     out = 0u;
     a = writes_n;
