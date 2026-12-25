@@ -174,7 +174,12 @@ static void air_diag_counters(void)
     fm1_fake_ok = 11u;
     check(plat_wifi_tkip_diag(&d) && !d.mac_delta && fm1_fake_ok == 11u,
           "diagnostics never steal the joined-link quality window");
+    wc.st = WC_FAIL;
+    wc.sta.tkip_m1 = 1;
     oq.on = 0;
+    fm1_fake_fail = 5;
+    check(plat_wifi_tkip_diag(&d) && d.mac_delta && d.tx_lost_now == 5u && !fm1_fake_fail,
+          "an immediate failed-handshake read preserves the attempt's failed transmissions");
     fm1_fake_ok = 0;
     wc.st = WC_OFF;
 }

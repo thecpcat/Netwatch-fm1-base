@@ -1102,7 +1102,7 @@ static void wifi_tkip_line(void)
     uint32_t v[6][12];
     static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u};
     uint32_t i, k;
-    char b[192];
+    char b[92];
     if (!plat_wifi_tkip_diag(&d))
         return;
     v[0][0] = d.armed; v[0][1] = d.state; v[0][2] = d.pairwise; v[0][3] = d.group;
@@ -1123,6 +1123,12 @@ static void wifi_tkip_line(void)
             continue;                       /* no counter read outside the pre-DHCP handshake, nor into an oq window */
         q = wifi_cat(q, T[i], e);
         for (k = 0; k < n[i]; k++) {
+            /* A label is at most 14 bytes and a signed 32-bit number at most 11. */
+            uint32_t width = (uint32_t)(q - b) + 26u;
+            if (width > 80u) {                /* wifi_line's fixed frame: repeat the topic, never discard a value */
+                wifi_line(b);
+                q = wifi_cat(b, T[i], e);
+            }
             q = wifi_cat(q, labels[i][k], e);
             q = wifi_num(q, (int32_t)v[i][k], e);
         }

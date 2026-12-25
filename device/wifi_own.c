@@ -1592,10 +1592,10 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->last_info = sta->tkip_last_info;
     d->last_body = sta->tkip_last_body;
     d->last_data = sta->tkip_last_data;
-    d->mac_delta = wc.st == WC_HS && !oq.on;
+    d->mac_delta = (wc.st == WC_HS || (wc.st == WC_FAIL && sta->tkip_m1 && !wl.joined)) && !oq.on;
     if (d->mac_delta) {
-        /* These three registers are already used by wt_cnt_read/oq_clear_counters on a fully joined link. Before DHCP
-         * their quality sampler is off: asking explicitly accepts the counter-clear read. Do not steal a live oq window. */
+        /* Same registers used by the joined-link sampler, but only around this non-joined association attempt (including
+         * its immediate failure), and never into a joined-link quality window. Asking explicitly accepts clear-on-read. */
         uint32_t c0 = fm1_wifi_mac_rd(OQ_TX_STA_CNT0), c1 = fm1_wifi_mac_rd(OQ_TX_STA_CNT1);
         uint32_t ov = fm1_wifi_mac_rd(OQ_RX_STA_CNT2);
         d->tx_ack_now = c1 & 0xFFFFu;

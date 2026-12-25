@@ -496,8 +496,8 @@ struct plat_wifi_tkip_diag {
     uint32_t tx, tx_protected, tx_err, eapol_tx, eapol_len;
     int eapol_dma_err;
     uint32_t reject, last_info, last_body, last_data;
-    /* Clear-on-read MAC counters since the previous accepted read, valid only during WC_HS with the joined-link
-     * quality sampler off. They never contain key material: first-try ACKs, retried ACKs, ACK-lost and RX overflow. */
+    /* Clear-on-read MAC counters since the previous accepted read around a non-joined association attempt, when the
+     * joined-link quality sampler is off. No key material: first-try ACKs, retried ACKs, ACK-lost and RX overflow. */
     uint32_t mac_delta, tx_ack_now, tx_rety_now, tx_lost_now, rx_over_now;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
