@@ -12,6 +12,9 @@
 #define WT_PAIR_MASK ~(uint32_t)7u
 #define WT_GROUP_MASK ~(7u | 0x30u)
 
+enum { WT_BAD_FRAME, WT_BAD_BODY, WT_BAD_INFO, WT_BAD_M1,
+       WT_BAD_M3, WT_BAD_MIC, WT_BAD_GTK, WT_BAD_GROUP };
+
 static uint32_t wt_u16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
 static void wt_w16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 static uint64_t wt_u64(const uint8_t *p)
@@ -218,7 +221,7 @@ void wifi_sta_tkip_install_hw_keys(const struct wifi_sta *sta)
 static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t *out, int second)
 {
     uint32_t n = second ? 99u + sta->rsn_len : 99u;
-    uint32_t info = second ? sta->mic_version | 0x108u : sta->mic_version | 0x200u;
+    uint32_t info = sta->mic_version | 0x100u | (second ? 0x8u : 0x200u);
     if (n > WIFI_STA_EAPOL_MAX)
         return 0;
     memset(out, 0, n);
@@ -244,6 +247,12 @@ static int wt_fail(struct wifi_sta *sta)
     sta->gtk_id = 0;
     sta->state = WIFI_STA_STATE_FAILED;
     return -1;
+}
+
+static int wt_bad(struct wifi_sta *sta, uint32_t reason)
+{
+    sta->tkip_reject |= 1u << reason;
+    return sta->state == WIFI_STA_STATE_WAIT_M3 ? wt_fail(sta) : -1;
 }
 
 void wifi_sta_clear_session_keys(const struct wifi_sta *sta)
@@ -285,21 +294,24 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
         return -1;
     *out_len = 0;
     if (len < 99u || pkt[1] != 3u || (pkt[0] != 1u && pkt[0] != 2u) || pkt[4] != 2u)
-        return sta->state == WIFI_STA_STATE_WAIT_M3 ? wt_fail(sta) : -1;
+        return wt_bad(sta, WT_BAD_FRAME);
     body = wt_u16(pkt + 2u) + 4u;
+    sta->tkip_last_body = body;
     if (body != len || body > WIFI_STA_EAPOL_MAX)
-        return sta->state == WIFI_STA_STATE_WAIT_M3 ? wt_fail(sta) : -1;
+        return wt_bad(sta, WT_BAD_BODY);
     info = wt_u16(pkt + 5u);
     data_len = wt_u16(pkt + 97u);
+    sta->tkip_last_info = info;
+    sta->tkip_last_data = data_len;
     replay = wt_u64(pkt + 9u);
     if ((info & 7u) != sta->mic_version || data_len != body - 99u)
-        return sta->state == WIFI_STA_STATE_WAIT_M3 ? wt_fail(sta) : -1;
+        return wt_bad(sta, WT_BAD_INFO);
     if (info & 0x700u & ~0x300u)
-        return sta->state == WIFI_STA_STATE_WAIT_M3 ? wt_fail(sta) : -1;
+        return wt_bad(sta, WT_BAD_INFO);
     pairwise = info & 8u;
     if (pairwise && !(info & 0x100u)) {
         if (len != 99u || (info & WT_PAIR_MASK) != 0x88u || (info & 0x30u) || !sta->rand)
-            return -1;
+            return wt_bad(sta, WT_BAD_M1);
         if (sta->state == WIFI_STA_STATE_WAIT_M1 ||
             (sta->state == WIFI_STA_STATE_WAIT_M3 && replay == sta->replay_cnt && !memcmp(pkt + 17u, sta->anonce, 32u))) {
             if (sta->state == WIFI_STA_STATE_WAIT_M1) {
@@ -325,18 +337,15 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
             (sta->state != WIFI_STA_STATE_WAIT_M3 && sta->state != WIFI_STA_STATE_CONNECTED) ||
             !data_len || memcmp(pkt + 17u, sta->anonce, 32u) || replay < sta->replay_cnt ||
             (!retransmitted && sta->state == WIFI_STA_STATE_CONNECTED) ||
-            (retransmitted && sta->state != WIFI_STA_STATE_CONNECTED)) {
-            return sta->state == WIFI_STA_STATE_CONNECTED ? -1 : wt_fail(sta);
-        }
-        if (wt_verify(sta, pkt, len)) {
-            return sta->state == WIFI_STA_STATE_CONNECTED ? -1 : wt_fail(sta);
-        }
-        if (wt_gtk(sta, pkt + 99u, data_len, 1, gtk, &id)) {
-            return sta->state == WIFI_STA_STATE_CONNECTED ? wt_reject(gtk) : wt_fail(sta);
-        }
+            (retransmitted && sta->state != WIFI_STA_STATE_CONNECTED))
+            return wt_bad(sta, WT_BAD_M3);
+        if (wt_verify(sta, pkt, len))
+            return wt_bad(sta, WT_BAD_MIC);
+        if (wt_gtk(sta, pkt + 99u, data_len, 1, gtk, &id))
+            return wt_bad(sta, WT_BAD_GTK);
         changed = id != sta->gtk_id || memcmp(gtk, sta->gtk, sizeof gtk);
         if (retransmitted && changed)
-            return wt_reject(gtk);
+            return wt_bad(sta, WT_BAD_M3);
         if (!retransmitted) {
             memcpy(sta->gtk, gtk, sizeof gtk);
             sta->tkip_diag |= WIFI_STA_DIAG_GTK;
@@ -362,12 +371,14 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
     retransmitted = replay == sta->replay_cnt;
     if (sta->state != WIFI_STA_STATE_CONNECTED || (info & WT_GROUP_MASK) != 0x1380u ||
         !data_len || replay < sta->replay_cnt)
-        return sta->state == WIFI_STA_STATE_WAIT_M3 ? wt_fail(sta) : -1;
-    if (wt_verify(sta, pkt, len) || wt_gtk(sta, pkt + 99u, data_len, 0, gtk, &id) || id != ((info >> 4u) & 3u))
+        return wt_bad(sta, WT_BAD_GROUP);
+    if (wt_verify(sta, pkt, len) || wt_gtk(sta, pkt + 99u, data_len, 0, gtk, &id) || id != ((info >> 4u) & 3u)) {
+        sta->tkip_reject |= 1u << WT_BAD_GTK;
         return wt_reject(gtk);
+    }
     changed = id != sta->gtk_id || memcmp(gtk, sta->gtk, sizeof gtk);
     if (retransmitted && changed)
-        return wt_reject(gtk);
+        return wt_bad(sta, WT_BAD_GROUP);
     if (!retransmitted) {
         memcpy(sta->gtk, gtk, sizeof gtk);
         sta->gtk_id = id;

@@ -493,7 +493,9 @@ struct plat_wifi_tkip_diag {
     uint32_t m1, m2, m3, m4, group_rx, group_tx, replay_hi, replay_lo, seq;
     uint32_t ptk_bytes, gtk_bytes, pkey_addr, skey_addr, key_entry_bytes;
     uint32_t pair_attr, group_mode, pair_iv, pair_eiv, group_iv, group_eiv;
-    uint32_t tx, tx_protected;
+    uint32_t tx, tx_protected, tx_err, eapol_tx, eapol_len;
+    int eapol_dma_err;
+    uint32_t reject, last_info, last_body, last_data;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */

@@ -16,7 +16,11 @@ static const uint8_t A_RSN[] = {48,24,1,0,0,15,172,2,2,0,0,15,172,2,0,15,172,4,1
 static const char PTK[] = "96d85f1140d2feeb40474eacea3d278e66c7885a1100ba6cfe7dd4025229b23f56664da6c9d8d0621ce3b826e8a23d71c9e379152933d9bfe5192fd53a9ba43f";
 static const char M2[] = "0103007502010900000000000000000001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf0000000000000000000000000000000000000000000000000000000000000000d3c5313ca7ba7142e4a99ce086c0e4f7001630140100000fac020100000fac020100000fac020000";
 static const char M3[] = "0103009d0213c900000000000000000002101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f0000000000000000000000000000000000000000000000000000000000000000f2f6853f8df0b270923465a5a69315ca003e2ef4cab71442d9e84b0f38538e954e0235e98c52caafa2afd737d31a9972f1b8c391c896e4289346ebcdb60766a75668327b2e5f9b7b45afae4b8551570e";
-static const char M4_MIC[] = "d4e66d5d186cb92dde16a9f1b602b96d";
+static const char M4_MIC[] = "a37c949046c6f7d6ad696b6ee327dce1";
+#define SPEC_PAIRWISE 0x08u
+#define SPEC_MIC 0x100u
+#define SPEC_SECURE 0x200u
+#define SPEC_ACK 0x80u
 static uint32_t records[2048], word[0x7100 / 4u], used[0x7100 / 4u];
 static uint32_t writes_n;
 static int failures;
@@ -166,16 +170,23 @@ static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
     if (result != 1)
         return result;
     n = sta->mic_version == 1u ? 161u : 171u;
+    check(((uint32_t)m2[5] << 8 | m2[6]) == (sta->mic_version | SPEC_PAIRWISE | SPEC_MIC) &&
+          !(((uint32_t)m2[5] << 8 | m2[6]) & (SPEC_ACK | SPEC_SECURE)), "M2 exact Pairwise and MIC spec flags");
     out = 0u;
     if (wifi_sta_tkip_rx(sta, m3, n, m4, &out) != 1 || out != 99u)
         return -5;
+    check(((uint32_t)m4[5] << 8 | m4[6]) == (sta->mic_version | SPEC_MIC | SPEC_SECURE) &&
+          !(((uint32_t)m4[5] << 8 | m4[6]) & (SPEC_PAIRWISE | SPEC_ACK)), "M4 exact Secure and MIC spec flags");
     if (sta->mic_version == 1u) {
+        uint8_t known[121] = {0};
+        decode(M2, known);
+        check(!memcmp(m2, known, 121u), "M2 remains tied to independent known-answer vector");
         memset(expected, 0, 99u);
         expected[0] = 1u;
         expected[1] = 3u;
         expected[3] = 95u;
         expected[4] = 2u;
-        expected[5] = 2u;
+        expected[5] = 3u;
         expected[6] = 1u;
         expected[16] = 2u;
         decode(M4_MIC, expected + 81u);
@@ -185,7 +196,7 @@ static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
     } else {
         uint8_t mic[16];
         assert(!wifi_sta_tkip_mic(sta, m4, 99u, mic));
-        check(m4[5] == 0x02u && m4[6] == 0x02u && !m4[97] && !m4[98], "mixed M4 header semantics");
+        check(m4[5] == 3u && m4[6] == 2u && !m4[97] && !m4[98], "mixed M4 header semantics");
         check(!memcmp(m4 + 81u, mic, 16u), "mixed M4 independently recomputed MIC");
     }
     return 1;
@@ -262,7 +273,10 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     a = writes_n;
     check(wifi_sta_tkip_rx(&sta, g, n, r, &out) == 1 && out == 99u, "valid group rekey");
     check(number(FM1_WIFI_IVEIV(1), a, writes_n) == 0u && !number(FM1_WIFI_WCID_ATTR(1), a, writes_n), "group rekey never resets pair TSC");
-    check(!r[97] && !r[98] && !r[7] && !r[8] && r[5] == 2u && r[6] == sta.mic_version, "group response secure with zero Key Length and no Pairwise or Encrypted flag");
+    check(((uint32_t)r[5] << 8 | r[6]) == (sta.mic_version | SPEC_SECURE | SPEC_MIC) &&
+          !r[97] && !r[98] && !r[7] && !r[8], "group response exact Secure and MIC spec flags");
+    check(sta.tkip_last_info == ((0x1380u | sta.mic_version) + (id << 4u)) && !sta.tkip_reject &&
+          sta.tkip_last_body == n && sta.tkip_last_data == n - 99u, "nonsecret group input diagnostics");
     check(sta.gtk_id == id && !memcmp(sta.gtk, first, 32u), "group replacement accepted");
     check(sta.tkip_group_rx == 1u && sta.tkip_group_tx == 1u, "accepted group diagnostic counts");
     out = 0u;
@@ -278,7 +292,8 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     n = group(&sta, g, replay + 1u, id, first, sta.mic_version);
     g[5] |= 4u;
     out = 0u;
-    check(wifi_sta_tkip_rx(&sta, g, n, r, &out) < 0 && out == 0u && writes_n == a, "group Error flag refused");
+    check(wifi_sta_tkip_rx(&sta, g, n, r, &out) < 0 && out == 0u && writes_n == a &&
+          sta.tkip_reject & (1u << WT_BAD_INFO), "group Error flag refused with safe reason");
     wifi_sta_set_test_mac_wr(0);
 }
 static uint32_t initial3(struct wifi_sta *sta, uint8_t m3[256], uint8_t m4[256])
@@ -324,15 +339,22 @@ static void reject_after_initial(const uint8_t m3[256], uint32_t n, const char *
         uint32_t out = 123u, a = writes_n;
         int result = wifi_sta_tkip_rx(&sta, p, n, r, &out);
         check(result < 0 && !out && !sta.gtk_present && !sta.gtk_id && sta.state == WIFI_STA_STATE_FAILED &&
+              sta.tkip_reject &&
               !word[FM1_WIFI_WCID_ATTR(1) / 4u] && !word[FM1_WIFI_SKEY_MODE / 4u] && writes_n == a, name);
     }
 }
 static void reject_group(const struct wifi_sta *base, uint8_t g[256], uint32_t n, const char *name)
 {
-    struct wifi_sta sta = *base;
+    struct wifi_sta sta = *base, want;
     uint8_t r[256];
     uint32_t out = 123u, a = writes_n;
-    check(wifi_sta_tkip_rx(&sta, g, n, r, &out) < 0 && !out && !memcmp(&sta, base, sizeof sta) && writes_n == a, name);
+    int result = wifi_sta_tkip_rx(&sta, g, n, r, &out);
+    want = sta;
+    want.tkip_last_info = base->tkip_last_info;
+    want.tkip_last_body = base->tkip_last_body;
+    want.tkip_last_data = base->tkip_last_data;
+    want.tkip_reject = base->tkip_reject;
+    check(result < 0 && !out && sta.tkip_reject && !memcmp(&want, base, sizeof want) && writes_n == a, name);
 }
 static void negatives(void)
 {

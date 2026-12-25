@@ -1095,10 +1095,11 @@ static void wifi_tkip_line(void)
         {"m1rx ", "m2gen ", "m3rx ", "m4gen ", "grx ", "gtx ", "replay_hi ", "replay_lo ", "seq "},
         {"ptk_bytes ", "gtk_bytes ", "pkey_addr ", "skey_addr ", "entry_bytes ", "pair_attr "},
         {"group_mode ", "pair_iv ", "pair_eiv ", "group_iv ", "group_eiv "},
-        {"tx_protected ", "tx_total "}
+        {"tx_protected ", "tx_total ", "tx_err ", "eapol_tx ", "eapol_last_len ", "eapol_dma_err ",
+         "reject_bits ", "last_info ", "last_body ", "last_data "}
     };
     uint32_t v[5][12];
-    static const uint8_t n[] = {8u, 9u, 6u, 5u, 2u};
+    static const uint8_t n[] = {8u, 9u, 6u, 5u, 10u};
     uint32_t i, k;
     char b[120];
     if (!plat_wifi_tkip_diag(&d))
@@ -1111,7 +1112,9 @@ static void wifi_tkip_line(void)
     v[2][3] = d.skey_addr; v[2][4] = d.key_entry_bytes; v[2][5] = d.pair_attr;
     v[3][0] = d.group_mode; v[3][1] = d.pair_iv; v[3][2] = d.pair_eiv;
     v[3][3] = d.group_iv; v[3][4] = d.group_eiv;
-    v[4][0] = d.tx_protected; v[4][1] = d.tx;
+    v[4][0] = d.tx_protected; v[4][1] = d.tx; v[4][2] = d.tx_err;
+    v[4][3] = d.eapol_tx; v[4][4] = d.eapol_len; v[4][5] = (uint32_t)d.eapol_dma_err;
+    v[4][6] = d.reject; v[4][7] = d.last_info; v[4][8] = d.last_body; v[4][9] = d.last_data;
     for (i = 0; i < sizeof n; i++) {
         char *q = b, *e = b + sizeof b - 1u;
         q = wifi_cat(q, T[i], e);
@@ -1319,6 +1322,7 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
             wifi_hex(q, d.req + k, d.req_len - k < 30u ? (uint32_t)(d.req_len - k) : 30u, e);
             wifi_line(b);
         }
+        wifi_tkip_line();
         break;
     }
     case 12: {

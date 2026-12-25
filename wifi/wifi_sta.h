@@ -64,6 +64,7 @@ struct wifi_sta {
     uint8_t gtk_present;
     uint8_t gtk_ver;
     uint16_t mic_version;
+    uint32_t tkip_reject, tkip_last_info, tkip_last_body, tkip_last_data;
     uint32_t tkip_diag, tkip_m1, tkip_m2, tkip_m3, tkip_m4, tkip_group_rx, tkip_group_tx;
     void (*rand)(uint8_t *out, uint8_t n); /* random bytes for the SNonce (firmware: ble_hw_rand) */
 };

@@ -417,7 +417,7 @@ class FM1:
             elif c == "wifi":
                 op = WIFI_OP.get(a)
                 if op is None:
-                    raise SystemExit(f"wifi {a!r}: on, off, scan, status, found, saved, join, forget, diag, arp")
+                    raise SystemExit(f"wifi {a!r}: on, off, scan, status, found, saved, join, forget, diag, arp, security")
                 data, used = [], 2
                 if a == "forget":
                     data, used = [int(b)], 3

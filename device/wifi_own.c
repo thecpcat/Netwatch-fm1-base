@@ -176,14 +176,22 @@ static int own_radio_up(void)
     return 1;
 }
 static uint8_t *own_frame(void);
-static uint32_t own_tkip_tx, own_tkip_tx_protected;
+static uint32_t own_tkip_tx, own_tkip_tx_protected, own_tx_err, own_eapol_tx, own_eapol_len;
+static int own_eapol_dma_err;
 static void own_tx(uint32_t len, uint32_t wcid, uint32_t ack)   /* wifi_txb's frame out */
 {
+    int dma;
     wt_prepare(len, wcid, ack);
     own_tkip_tx++;
     if (own_frame()[1] & 0x40u)
         own_tkip_tx_protected++;
-    (void)fm1_wifi_tx(wifi_txb);
+    dma = fm1_wifi_tx(wifi_txb);
+    own_tx_err += dma != 0;
+    if (len > 32u && own_frame()[0] == 0x08u && own_frame()[30] == 0x88u && own_frame()[31] == 0x8Eu) {
+        own_eapol_tx++;
+        own_eapol_len = len;
+        own_eapol_dma_err = dma;
+    }
 }
 static uint8_t *own_frame(void) { return (uint8_t *)wifi_txb + FM1_WIFI_TX_HDR; }
 static void own_mac(uint8_t mac[6])              /* the station's address: the BT address the stock firmware kept, else made
@@ -1575,6 +1583,14 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     }
     d->tx = own_tkip_tx;
     d->tx_protected = own_tkip_tx_protected;
+    d->tx_err = own_tx_err;
+    d->eapol_tx = own_eapol_tx;
+    d->eapol_len = own_eapol_len;
+    d->eapol_dma_err = own_eapol_dma_err;
+    d->reject = sta->tkip_reject;
+    d->last_info = sta->tkip_last_info;
+    d->last_body = sta->tkip_last_body;
+    d->last_data = sta->tkip_last_data;
     return 1;
 }
 int plat_wifi_state(void)
