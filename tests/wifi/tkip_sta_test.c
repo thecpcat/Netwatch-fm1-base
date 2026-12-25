@@ -244,7 +244,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     result = start(&sta, mixed ? M_RSN : T_RSN, 22u, m2, m3, m4);
     check(result == 1, mixed ? "mixed initial handshake" : "TKIP initial handshake");
     check(sta.tkip_diag == (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED) &&
-          sta.tkip_m1 == 2u && sta.tkip_m2 == 2u && sta.tkip_m3 == 1u && sta.tkip_m4 == 1u, "handshake diagnostic counts");
+          sta.tkip_m1 == 2u && sta.tkip_m2 == 2u && sta.tkip_m3 == 1u && sta.tkip_m4 == 1u && sta.tkip_m3_seen == 1u, "handshake diagnostic counts");
     if (result != 1) {
         printf("handshake setup stage %d\n", result);
         return;
@@ -392,9 +392,11 @@ static void negatives(void)
     memcpy(p, m3, n);
     p[81] ^= 1;
     {
-        uint32_t a = writes_n;
+        uint32_t a = writes_n, seen = sta.tkip_m3_seen, accepted = sta.tkip_m3;
         out = 123u;
         check(wifi_sta_tkip_rx(&sta, p, n, r, &out) < 0 && !out && !sta.gtk_present && sta.state == WIFI_STA_STATE_FAILED && writes_n == a, "bad initial MIC installs no key");
+        check(sta.tkip_m3_seen == seen + 1u && sta.tkip_m3 == accepted,
+              "bad MIC adds an M3 candidate, never an accepted M3");
     }
     memcpy(p, m3, n);
     p[101] = 4;

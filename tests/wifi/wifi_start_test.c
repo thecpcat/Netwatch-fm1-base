@@ -155,6 +155,30 @@ static void tkip_lifecycle(void)
     wl.joined = 0;
 }
 
+static void air_diag_counters(void)
+{
+    struct plat_wifi_tkip_diag d;
+    memset(&d, 0xA5, sizeof d);
+    check(!plat_wifi_tkip_diag(0), "the diagnostic rejects a null destination");
+    wc.st = WC_HS;
+    oq.on = 0;
+    fm1_fake_ok = 7u, fm1_fake_rty = 2u, fm1_fake_fail = 3u, fm1_fake_rx_over = 4u;
+    check(plat_wifi_tkip_diag(&d) && d.mac_delta, "clear-on-read air counters accepted before DHCP");
+    check(d.tx_ack_now == 7u && d.tx_rety_now == 2u && d.tx_lost_now == 3u && d.rx_over_now == 4u,
+          "ACK, retried ACK, exhausted retries and RX overflow retain their fields");
+    check(!fm1_fake_ok && !fm1_fake_rty && !fm1_fake_fail && !fm1_fake_rx_over, "the explicit read clears the hardware counters");
+    memset(&d, 0, sizeof d);
+    check(plat_wifi_tkip_diag(&d) && d.mac_delta && !d.tx_ack_now && !d.tx_rety_now && !d.tx_lost_now &&
+          !d.rx_over_now, "a later window is zero, not a fabricated cumulative total");
+    oq.on = 1;
+    fm1_fake_ok = 11u;
+    check(plat_wifi_tkip_diag(&d) && !d.mac_delta && fm1_fake_ok == 11u,
+          "diagnostics never steal the joined-link quality window");
+    oq.on = 0;
+    fm1_fake_ok = 0;
+    wc.st = WC_OFF;
+}
+
 int main(void)
 {
     fm1_fake_tx = count_tx;
@@ -162,6 +186,7 @@ int main(void)
     /* 1. at boot: Bluetooth on (started at power-on), the record's MODE MAN: up after WC_RADIO_MS */
     reboot();
     bt_start();
+    air_diag_counters();
     plat_wifi_mode(WIFI_MODE_MAN);
     run(WC_RADIO_MS - 10u);
     check(plat_wifi_step() == WIFI_STEP_RADIO, "at boot: waits for WC_RADIO_MS");

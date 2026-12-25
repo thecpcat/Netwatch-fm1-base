@@ -490,12 +490,15 @@ struct plat_wifi_arp_diag {
 int plat_wifi_arp_diag(struct plat_wifi_arp_diag *d);
 struct plat_wifi_tkip_diag {
     uint32_t armed, pairwise, group, state, gtk_id, gtk_ver, mic_ver, diag;
-    uint32_t m1, m2, m3, m4, group_rx, group_tx, replay_hi, replay_lo, seq;
+    uint32_t m1, m2, m3, m4, m3_seen, group_rx, group_tx, replay_hi, replay_lo, seq;
     uint32_t ptk_bytes, gtk_bytes, pkey_addr, skey_addr, key_entry_bytes;
     uint32_t pair_attr, group_mode, pair_iv, pair_eiv, group_iv, group_eiv;
     uint32_t tx, tx_protected, tx_err, eapol_tx, eapol_len;
     int eapol_dma_err;
     uint32_t reject, last_info, last_body, last_data;
+    /* Clear-on-read MAC counters since the previous accepted read, valid only during WC_HS with the joined-link
+     * quality sampler off. They never contain key material: first-try ACKs, retried ACKs, ACK-lost and RX overflow. */
+    uint32_t mac_delta, tx_ack_now, tx_rety_now, tx_lost_now, rx_over_now;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */

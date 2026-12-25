@@ -332,6 +332,8 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
         return -1;
     }
     if (pairwise) {
+        if ((info & 0x80u) && sta->state == WIFI_STA_STATE_WAIT_M3)
+            sta->tkip_m3_seen++;           /* received: before detailed M3 fields, MIC and GTK parsing */
         retransmitted = replay == sta->replay_cnt;
         if ((info & WT_PAIR_MASK) != 0x13C8u ||
             (sta->state != WIFI_STA_STATE_WAIT_M3 && sta->state != WIFI_STA_STATE_CONNECTED) ||

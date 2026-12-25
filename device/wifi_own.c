@@ -1562,6 +1562,7 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->m2 = sta->tkip_m2;
     d->m3 = sta->tkip_m3;
     d->m4 = sta->tkip_m4;
+    d->m3_seen = sta->tkip_m3_seen;
     d->group_rx = sta->tkip_group_rx;
     d->group_tx = sta->tkip_group_tx;
     d->replay_hi = (uint32_t)(sta->replay_cnt >> 32);
@@ -1591,6 +1592,17 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->last_info = sta->tkip_last_info;
     d->last_body = sta->tkip_last_body;
     d->last_data = sta->tkip_last_data;
+    d->mac_delta = wc.st == WC_HS && !oq.on;
+    if (d->mac_delta) {
+        /* These three registers are already used by wt_cnt_read/oq_clear_counters on a fully joined link. Before DHCP
+         * their quality sampler is off: asking explicitly accepts the counter-clear read. Do not steal a live oq window. */
+        uint32_t c0 = fm1_wifi_mac_rd(OQ_TX_STA_CNT0), c1 = fm1_wifi_mac_rd(OQ_TX_STA_CNT1);
+        uint32_t ov = fm1_wifi_mac_rd(OQ_RX_STA_CNT2);
+        d->tx_ack_now = c1 & 0xFFFFu;
+        d->tx_rety_now = c1 >> 16;
+        d->tx_lost_now = c0 & 0xFFFFu;
+        d->rx_over_now = ov >> 16;
+    }
     return 1;
 }
 int plat_wifi_state(void)
