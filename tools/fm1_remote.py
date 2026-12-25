@@ -415,6 +415,10 @@ class FM1:
                     data, used = [int(b)], 3
                 elif a == "tune":
                     data, used = [tune_mask(b)], 3
+                elif a == "arp":
+                    if b != "diag":
+                        raise SystemExit("wifi arp diag: read the bounded ARP counters")
+                    used = 3
                 elif a == "join":
                     pw = args[i + 3] if i + 3 < len(args) and args[i + 3] not in ("wait", "wifi", "log", "screen") else None
                     data = nibbles(b) + ([0, 0] + nibbles(pw) if pw is not None else [])

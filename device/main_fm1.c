@@ -1287,12 +1287,12 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
     }
     case 12: {
         struct plat_wifi_arp_diag d;
+        if (!plat_wifi_arp_diag(&d))
+            break;
         static const char *const D[] = {"rx ", " group ", " data ", " protected ", " kept ", " arp ", " target ",
                                         " built ", " tx_call ", " tx_ok ", " tx_err "};
         const uint32_t v[11] = {d.radio, d.radio_group, d.data, d.protected, d.kept, d.parsed,
                                 d.target, d.built, d.tx_call, d.tx_ok, d.tx_err};
-        if (!plat_wifi_arp_diag(&d))
-            break;
         q = wifi_cat(b, "mac ", e);
         wifi_hex(q, d.mac, 6, e);
         wifi_line(b);
