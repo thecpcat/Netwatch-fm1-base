@@ -1086,6 +1086,42 @@ static char *wifi_hex(char *q, const uint8_t *p, uint32_t n, char *end)
     }
     return q;
 }
+static void wifi_tkip_line(void)
+{
+    struct plat_wifi_tkip_diag d;
+    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air "};
+    static const char *const labels[][12] = {
+        {"armed ", "state ", "pair ", "group ", "mic ", "gtkid ", "gtkver ", "diagflags "},
+        {"m1rx ", "m2gen ", "m3rx ", "m4gen ", "grx ", "gtx ", "replay_hi ", "replay_lo ", "seq "},
+        {"ptk_bytes ", "gtk_bytes ", "pkey_addr ", "skey_addr ", "entry_bytes ", "pair_attr "},
+        {"group_mode ", "pair_iv ", "pair_eiv ", "group_iv ", "group_eiv "},
+        {"tx_protected ", "tx_total "}
+    };
+    uint32_t v[5][12];
+    static const uint8_t n[] = {8u, 9u, 6u, 5u, 2u};
+    uint32_t i, k;
+    char b[120];
+    if (!plat_wifi_tkip_diag(&d))
+        return;
+    v[0][0] = d.armed; v[0][1] = d.state; v[0][2] = d.pairwise; v[0][3] = d.group;
+    v[0][4] = d.mic_ver; v[0][5] = d.gtk_id; v[0][6] = d.gtk_ver; v[0][7] = d.diag;
+    v[1][0] = d.m1; v[1][1] = d.m2; v[1][2] = d.m3; v[1][3] = d.m4;
+    v[1][4] = d.group_rx; v[1][5] = d.group_tx; v[1][6] = d.replay_hi; v[1][7] = d.replay_lo; v[1][8] = d.seq;
+    v[2][0] = d.ptk_bytes; v[2][1] = d.gtk_bytes; v[2][2] = d.pkey_addr;
+    v[2][3] = d.skey_addr; v[2][4] = d.key_entry_bytes; v[2][5] = d.pair_attr;
+    v[3][0] = d.group_mode; v[3][1] = d.pair_iv; v[3][2] = d.pair_eiv;
+    v[3][3] = d.group_iv; v[3][4] = d.group_eiv;
+    v[4][0] = d.tx_protected; v[4][1] = d.tx;
+    for (i = 0; i < sizeof n; i++) {
+        char *q = b, *e = b + sizeof b - 1u;
+        q = wifi_cat(q, T[i], e);
+        for (k = 0; k < n[i]; k++) {
+            q = wifi_cat(q, labels[i][k], e);
+            q = wifi_num(q, (int32_t)v[i][k], e);
+        }
+        wifi_line(b);
+    }
+}
 static int wifi_frame(const uint8_t *p, uint32_t n)
 {
     static const char *const ST[] = {"off", "starting", "on", "joining", "address", "connected", "failed"};
@@ -1308,6 +1344,7 @@ static int wifi_frame(const uint8_t *p, uint32_t n)
             q = wifi_num(q, (int32_t)v[i], e);
         }
         wifi_line(b);
+        wifi_tkip_line();
         break;
     }
 #endif

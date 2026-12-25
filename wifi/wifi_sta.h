@@ -27,6 +27,12 @@ struct wifi_sta_ptk {
     uint8_t tk[32];                        /* Temporal encryption and TKIP RX/TX MIC keys */
 };
 
+enum wifi_sta_tkip_diag {
+    WIFI_STA_DIAG_PTK = 1u,
+    WIFI_STA_DIAG_GTK = 2u,
+    WIFI_STA_DIAG_INSTALLED = 4u
+};
+
 struct wifi_sta_assoc_diag {
     uint8_t sent, rx, result;
     uint16_t status;
@@ -58,6 +64,7 @@ struct wifi_sta {
     uint8_t gtk_present;
     uint8_t gtk_ver;
     uint16_t mic_version;
+    uint32_t tkip_diag, tkip_m1, tkip_m2, tkip_m3, tkip_m4, tkip_group_rx, tkip_group_tx;
     void (*rand)(uint8_t *out, uint8_t n); /* random bytes for the SNonce (firmware: ble_hw_rand) */
 };
 

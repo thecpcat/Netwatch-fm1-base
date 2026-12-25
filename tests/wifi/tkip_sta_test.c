@@ -232,6 +232,8 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     wifi_sta_set_test_mac_wr(record);
     result = start(&sta, mixed ? M_RSN : T_RSN, 22u, m2, m3, m4);
     check(result == 1, mixed ? "mixed initial handshake" : "TKIP initial handshake");
+    check(sta.tkip_diag == (WIFI_STA_DIAG_PTK | WIFI_STA_DIAG_GTK | WIFI_STA_DIAG_INSTALLED) &&
+          sta.tkip_m1 == 2u && sta.tkip_m2 == 2u && sta.tkip_m3 == 1u && sta.tkip_m4 == 1u, "handshake diagnostic counts");
     if (result != 1) {
         printf("handshake setup stage %d\n", result);
         return;
@@ -262,6 +264,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     check(number(FM1_WIFI_IVEIV(1), a, writes_n) == 0u && !number(FM1_WIFI_WCID_ATTR(1), a, writes_n), "group rekey never resets pair TSC");
     check(!r[97] && !r[98] && !r[7] && !r[8] && r[5] == 2u && r[6] == sta.mic_version, "group response secure with zero Key Length and no Pairwise or Encrypted flag");
     check(sta.gtk_id == id && !memcmp(sta.gtk, first, 32u), "group replacement accepted");
+    check(sta.tkip_group_rx == 1u && sta.tkip_group_tx == 1u, "accepted group diagnostic counts");
     out = 0u;
     a = writes_n;
     check(wifi_sta_tkip_rx(&sta, g, n, m2, &out) == 1 && out == 99u && !memcmp(r, m2, 99u) && writes_n == a, "same group retransmit sends exactly same M2");

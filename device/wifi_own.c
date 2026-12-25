@@ -175,9 +175,14 @@ static int own_radio_up(void)
     wt_radio_up();                                /* (the tuning's radio side: wifi_own_tune.c) */
     return 1;
 }
+static uint8_t *own_frame(void);
+static uint32_t own_tkip_tx, own_tkip_tx_protected;
 static void own_tx(uint32_t len, uint32_t wcid, uint32_t ack)   /* wifi_txb's frame out */
 {
     wt_prepare(len, wcid, ack);
+    own_tkip_tx++;
+    if (own_frame()[1] & 0x40u)
+        own_tkip_tx_protected++;
     (void)fm1_wifi_tx(wifi_txb);
 }
 static uint8_t *own_frame(void) { return (uint8_t *)wifi_txb + FM1_WIFI_TX_HDR; }
@@ -1530,6 +1535,48 @@ int plat_wifi_tkip_on(int on)
     return 0;
 }
 int plat_wifi_get_tkip(void) { return wc.tkip_allowed; }
+int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
+{
+    const struct wifi_sta *sta;
+    if (!d)
+        return 0;
+    sta = wl.joined ? &wl.sta : &wc.sta;
+    memset(d, 0, sizeof *d);
+    d->armed = wc.tkip_allowed;
+    d->pairwise = sta->pairwise;
+    d->group = sta->group;
+    d->state = sta->state;
+    d->gtk_id = sta->gtk_id;
+    d->gtk_ver = sta->gtk_ver;
+    d->mic_ver = sta->mic_version;
+    d->diag = sta->tkip_diag;
+    d->m1 = sta->tkip_m1;
+    d->m2 = sta->tkip_m2;
+    d->m3 = sta->tkip_m3;
+    d->m4 = sta->tkip_m4;
+    d->group_rx = sta->tkip_group_rx;
+    d->group_tx = sta->tkip_group_tx;
+    d->replay_hi = (uint32_t)(sta->replay_cnt >> 32);
+    d->replay_lo = (uint32_t)sta->replay_cnt;
+    d->seq = sta->tx_seq;
+    d->ptk_bytes = 64u;
+    d->gtk_bytes = 32u;
+    d->pkey_addr = FM1_WIFI_PKEY(1);
+    d->key_entry_bytes = sizeof sta->ptk.tk;
+    if (sta->gtk_id >= 1u && sta->gtk_id <= 3u)
+        d->skey_addr = FM1_WIFI_SKEY(sta->gtk_id);
+    d->pair_attr = fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) & 0xEu;
+    d->group_mode = fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) >> (4u * sta->gtk_id) & 0xFu;
+    d->pair_iv = fm1_wifi_mac_rd(FM1_WIFI_IVEIV(1));
+    d->pair_eiv = fm1_wifi_mac_rd(FM1_WIFI_IVEIV(1) + 4u);
+    if (d->skey_addr) {
+        d->group_iv = fm1_wifi_mac_rd(FM1_WIFI_SIV(sta->gtk_id));
+        d->group_eiv = fm1_wifi_mac_rd(FM1_WIFI_SEIV(sta->gtk_id));
+    }
+    d->tx = own_tkip_tx;
+    d->tx_protected = own_tkip_tx_protected;
+    return 1;
+}
 int plat_wifi_state(void)
 {
     if (own_jank() && !wn_wifi_on(&wn_st))

@@ -488,6 +488,14 @@ struct plat_wifi_arp_diag {
     uint32_t parsed, target, built, tx_call, tx_ok, tx_err;
 };
 int plat_wifi_arp_diag(struct plat_wifi_arp_diag *d);
+struct plat_wifi_tkip_diag {
+    uint32_t armed, pairwise, group, state, gtk_id, gtk_ver, mic_ver, diag;
+    uint32_t m1, m2, m3, m4, group_rx, group_tx, replay_hi, replay_lo, seq;
+    uint32_t ptk_bytes, gtk_bytes, pkey_addr, skey_addr, key_entry_bytes;
+    uint32_t pair_attr, group_mode, pair_iv, pair_eiv, group_iv, group_eiv;
+    uint32_t tx, tx_protected;
+};
+int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */
 /* The own stack's tuning (wifi/wifi_tune.h: each switch, its JieLi reference), four switches for an A/B on the FM-1, each
  * acting at once and kept in the Wi-Fi record: PLAT_WIFI_TUNE_CAL (a) the stored calibration (VM 187), _FILT (b) the
