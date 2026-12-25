@@ -252,8 +252,7 @@ static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t 
     out[1] = 3u;
     wt_w16(out + 2u, n - 4u);
     out[4] = 2u;
-    /* CSTA_SyncSysMacEntryFromKey uses the TKIP descriptor length; M2 remains accepted and unchanged. */
-    wt_w16(out + 7u, second ? 0u : 16u);
+    wt_w16(out + 7u, 0u);
     wt_w16(out + 5u, info);
     memcpy(out + 9u, in + 9u, 8u);
     if (second) {

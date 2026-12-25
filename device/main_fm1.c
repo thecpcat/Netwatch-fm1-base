@@ -1100,10 +1100,10 @@ static void wifi_tkip_line(void)
         {"tx_ack_now ", "tx_rety_now ", "tx_lost_now ", "rxover_now "},
         {"stage ", "wrapped_len ", "unwrapped_len "},
         {"on ", "lost ", "kind ", "reason ", "age_ms ", "rx ", "tx ", "ptx ", "data ", "protected ", "kept "},
-        {"valid ", "ack ", "rety ", "lost ", "rxover "}
+        {"generated ", "tx_call ", "tx_dma_ok ", "key_len "}
     };
     uint32_t v[9][12];
-    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u, 3u, 11u, 5u};
+    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u, 3u, 11u, 4u};
     uint32_t i, k;
     char b[92];
     if (!plat_wifi_tkip_diag(&d))
@@ -1124,7 +1124,7 @@ static void wifi_tkip_line(void)
     v[7][0] = d.link_on; v[7][1] = d.link_lost; v[7][2] = d.link_kind; v[7][3] = d.link_reason;
     v[7][4] = d.link_age_ms; v[7][5] = d.link_rx; v[7][6] = d.link_tx; v[7][7] = d.link_protected_tx;
     v[7][8] = d.data_rx; v[7][9] = d.protected_rx; v[7][10] = d.kept_rx;
-    v[8][0] = d.m4_valid; v[8][1] = d.m4_ack; v[8][2] = d.m4_rety; v[8][3] = d.m4_lost; v[8][4] = d.m4_rx_over;
+    v[8][0] = d.m4_generated; v[8][1] = d.m4_tx_calls; v[8][2] = d.m4_tx_dma_ok; v[8][3] = d.m4_key_len;
     for (i = 0; i < sizeof n; i++) {
         char *q = b, *e = b + sizeof b - 1u;
         if (i == 5u && !d.mac_delta)

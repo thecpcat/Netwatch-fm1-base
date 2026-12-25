@@ -80,26 +80,36 @@ static int32_t hear(uint32_t *buf, uint32_t max)
     memcpy(b + FM1_WIFI_RXWI, air, n);
     return (int32_t)(n + FM1_WIFI_RXWI);
 }
+static int tx_result;
 static int keep_tx(const uint8_t *frame, uint32_t len, uint32_t wcid, uint32_t ack)
 {
     (void)wcid, (void)ack;
     said_n = len;
     memcpy(said, frame, len < sizeof said ? len : sizeof said);
-    return 0;
+    return tx_result;
 }
 static void m3_again(uint8_t count)               /* the handshake's Message 3 from wl.sta's AP, its replay counter count */
 {
-    uint8_t *e = air + 32;
+    uint8_t *e = air + 32, plain[40], wrapped[40];
     memset(air, 0, sizeof air);
+    memset(plain, 0, sizeof plain);
     air[0] = 0x08, air[1] = 0x02;
     memcpy(air + 4, wl.sta.mac, 6);
     memcpy(air + 10, wl.sta.bssid, 6);
     memcpy(air + 16, wl.sta.bssid, 6);
     air[24] = air[25] = 0xAA, air[26] = 3, air[30] = 0x88, air[31] = 0x8E;
-    e[0] = 2, e[1] = 3, e[3] = 95, e[4] = 2, e[5] = 1, e[6] = 0xCA, e[8] = 16, e[16] = count;
+    e[0] = 2, e[1] = 3, e[3] = 95 + 40, e[4] = 2, e[5] = 0x13, e[6] = 0xC9, e[8] = 16, e[16] = count;
     memcpy(e + 17, wl.sta.anonce, 32);
-    compute_eapol_mic(wl.sta.ptk.kck, e, 99, e + 81);
-    air_n = 32 + 99;
+    memcpy(plain, "\xDD\x26\x00\x0F\xAC\x01\x02\x00", 8u);
+    memcpy(plain + 8u, wl.sta.gtk, 32u);
+    e[49] = 0x31;
+    if (!wc_rsn_key_data(e + 49u, wl.sta.ptk.kek, plain, sizeof plain, wrapped))
+        return;
+    e[98] = sizeof wrapped;
+    memcpy(e + 99u, wrapped, sizeof wrapped);
+    wifi_sta_tkip_mic(&wl.sta, e, 99u + sizeof wrapped, e + 81);
+    wl.sta.replay_cnt = count;
+    air_n = 32 + 99 + sizeof wrapped;
 }
 static void run(uint32_t n_ms)                    /* the main loop: a pass every millisecond */
 {
@@ -216,11 +226,11 @@ static void air_diag_counters(void)
     check(plat_wifi_tkip_diag(&d) && d.mac_delta && d.tx_ack_now == 1u && d.tx_lost_now == 6u &&
           d.link_on && d.link_age_ms == 350u && d.link_rx == 9u && d.link_tx == 2u && d.link_protected_tx == 1u &&
           d.data_rx == 6u && d.protected_rx == 4u && d.kept_rx == 3u,
-          "handoff reports M4/early-link ACKs and categorical traffic without packet contents");
+          "handoff reports early-link ACKs and categorical traffic without packet contents");
     wc.st = WC_UP;
     fm1_fake_ok = 4u;
     check(plat_wifi_tkip_diag(&d) && d.mac_delta && d.tx_ack_now == 4u && !fm1_fake_ok,
-          "the wider pre-DHCP window captures M4 acknowledgement after the 300ms LINK state");
+          "the wider pre-DHCP window reports subsequent ordinary data ACKs");
     wl.ip.ip = 0x01020304u;
     fm1_fake_ok = 8u;
     check(plat_wifi_tkip_diag(&d) && !d.mac_delta && fm1_fake_ok == 8u,
@@ -327,26 +337,40 @@ int main(void)
         memset(st.anonce, 0x5A, sizeof st.anonce);
         memset(&st.ptk, 0x33, sizeof st.ptk);
         st.replay_cnt = 2;
+        st.group = st.pairwise = WN_CIPHER_TKIP;
+        st.mic_version = 1;
+        st.gtk_present = 1;
+        st.gtk_id = 2;
+        st.gtk_ver = 1;
+        memset(st.gtk, 0x44, sizeof st.gtk);
         st.state = WIFI_STA_STATE_CONNECTED;
+        wifi_sta_tkip_install_hw_keys(&st);
+        st.tkip_diag |= WIFI_STA_DIAG_INSTALLED | WIFI_STA_DIAG_PAIR_HW | WIFI_STA_DIAG_GROUP_HW;
         wl_attach(&st);
         wc_to(WC_LINK);
         fm1_fake_rx = hear, fm1_fake_tx = keep_tx;
         said_n = 0;
         m3_again(3);
         run(5u);
-        check(wc.st == WC_LINK && said_n == 32u + 99u && said[32 + 5] == 3 && said[32 + 6] == 0x0A && said[32 + 16] == 3,
+        check(wc.st == WC_LINK && said_n == 32u + 99u && said[32 + 5] == 3 && said[32 + 6] == 0x01 && said[32 + 16] == 3 &&
+              !said[32 + 7] && !said[32 + 8],
               "Message 3 again before DHCP: Message 4 again");
+        check(wl.m4_generated == 1u && wl.m4_tx_calls == 1u && wl.m4_tx_dma_ok == 1u && !wl.m4_key_len,
+              "M4 generation and successful DMA submission are counted independently of MAC ACKs");
         fm1_fake_ok = 1;
         fm1_fake_rty = fm1_fake_fail = fm1_fake_rx_over = 0;
         run(WC_LINK_MS);
         check(wc.st == WC_UP && wl.on && wl.n_tx == 1u && wl.n_tx_protected == 1u,
               "then DHCP, with its first protected data transmission counted");
-        check(wl.m4_valid && wl.m4_ack == 1u && !wl.m4_rety && !wl.m4_lost && !wl.m4_over,
-              "M4 acknowledgement is retained before the DHCP tuning sampler clears the counters");
+        check(wl.m4_generated == 1u && wl.m4_tx_calls == 1u && wl.m4_tx_dma_ok == 1u,
+              "M4 DMA result survives the LINK to DHCP transition without claiming an acknowledgement");
         said_n = 0;
+        tx_result = 1;
         m3_again(4);
         run(5u);
-        check(said_n == 32u + 99u && said[32 + 16] == 4, "Message 3 again during DHCP: Message 4 again");
+        check(said_n == 32u + 99u && said[32 + 16] == 4 && wl.m4_generated == 2u && wl.m4_tx_calls == 2u &&
+              wl.m4_tx_dma_ok == 1u && !wl.m4_key_len, "Message 3 again during DHCP: failed M4 DMA submission is not a MAC ACK");
+        tx_result = 0;
         {
             uint8_t dea[26] = {0xC0u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                0, 0, 0, 0, 0, 0, 0, 0, 2, 0};

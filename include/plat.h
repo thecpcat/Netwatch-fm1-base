@@ -503,8 +503,7 @@ struct plat_wifi_tkip_diag {
     /* Categorical handoff evidence retained after its cleanup: management type/reason only, no packet contents. */
     uint32_t link_on, link_lost, link_kind, link_reason, link_age_ms;
     uint32_t link_rx, link_tx, link_protected_tx, data_rx, protected_rx, kept_rx;
-    /* Deterministic M4 MAC counters at LINK -> DHCP, before the tuning sampler starts clearing those registers. */
-    uint32_t m4_valid, m4_ack, m4_rety, m4_lost, m4_rx_over;
+    uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */
