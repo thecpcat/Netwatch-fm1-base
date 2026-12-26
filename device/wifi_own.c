@@ -342,6 +342,8 @@ static struct {
     uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len, m4_info;
     uint32_t m4_at_ms, m4_frame_control, m4_diag, m4_pair_attr, m4_group_mode;
     uint32_t connected_ms, up_ms, lost_ms, lost_after_m4_ms, lost_failure;
+    uint32_t last_tx_ms, last_tx_fc, last_tx_len, last_tx_seq, last_tx_protocol, last_tx_ok;
+    uint32_t dhcp_ms, dhcp_discover, dhcp_request;
     struct plat_wifi_arp_diag arp;
 #if FM1B_WIFI_AP
     uint8_t ap;                                   /* MODE AP: the service is the access point's (wifi_own_ap.c) */
@@ -495,11 +497,28 @@ static void wl_send(uint32_t len)                 /* what wifi_txb's frame holds
         return;
     }
     wt_prepare(len, 1u, 1u);                      /* (WCID 1, the AP: the MAC encrypts what carries the Protected bit) */
+    {
+        const uint8_t *f = own_frame();
+        wl.last_tx_ms = own_ms();
+        wl.last_tx_fc = (uint32_t)f[0] | (uint32_t)f[1] << 8;
+        wl.last_tx_len = len;
+        wl.last_tx_seq = (uint32_t)f[22] >> 4 | (uint32_t)f[23] << 4;
+        wl.last_tx_protocol = len >= 32u ? (uint32_t)f[30] << 8 | f[31] : 0u;
+    }
+    if (wl.dhcp_ms && wl.last_tx_protocol == 0x0800u && len >= 305u && own_frame()[41] == 17u &&
+        own_frame()[54] == 0 && own_frame()[55] == 67u && own_frame()[242] == 53u && own_frame()[243] == 1u &&
+        own_frame()[302] == 53u && own_frame()[303] == 1u) {
+        wl.dhcp_discover += own_frame()[304] == 1u;
+        wl.dhcp_request += own_frame()[304] == 3u;
+    }
     if (fm1_wifi_tx(wifi_txb) == 0) {
+        wl.last_tx_ok = 1;
         wl.n_tx++;
         wl.n_tx_protected += (own_frame()[1] & 0x40u) != 0;
-    } else
+    } else {
+        wl.last_tx_ok = 0;
         wl.n_tx_err++;
+    }
 }
 static void wl_m4_send(uint32_t len, uint32_t generated)
 {
@@ -678,6 +697,9 @@ static void wl_start(void)                        /* the station is joined: DHCP
     wifi_ip_init(&wl.ip, wl.sta.mac, wl.sta.bssid, own_rand);
     own_ip_attach();
     wifi_ip_join(&wl.ip, own_group);
+    wl.dhcp_ms = own_ms();
+    wl.dhcp_discover = wl.dhcp_request = 0;
+    wl.last_tx_ms = wl.last_tx_fc = wl.last_tx_len = wl.last_tx_seq = wl.last_tx_protocol = wl.last_tx_ok = 0;
     wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_protected = wl.n_tx_err = 0;
     wl.lost = 0;
     wl.lost_kind = 0;
@@ -1235,7 +1257,7 @@ static void wc_start_auth(void)
     }
     wl.m4_generated = wl.m4_tx_calls = wl.m4_tx_dma_ok = wl.m4_key_len = wl.m4_info = 0;
     wl.m4_at_ms = wl.m4_frame_control = wl.m4_diag = wl.m4_pair_attr = wl.m4_group_mode = 0;
-    wl.connected_ms = wl.up_ms = 0;
+    wl.connected_ms = wl.up_ms = wl.dhcp_ms = wl.dhcp_discover = wl.dhcp_request = 0;
     wc.sta.state = WIFI_STA_STATE_AUTH;
     wc.tries = 0;
     wc_to(WC_PRE);
@@ -1695,6 +1717,17 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->m4_diag = wl.m4_diag;
     d->m4_pair_attr = wl.m4_pair_attr;
     d->m4_group_mode = wl.m4_group_mode;
+    d->key_equal = wl.sta.tkip_diag & (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES);
+    d->dhcp_state = (uint32_t)wl.ip.dhcp_state;
+    d->dhcp_ms = wl.dhcp_ms;
+    d->dhcp_discover = wl.dhcp_discover;
+    d->dhcp_request = wl.dhcp_request;
+    d->last_tx_ms = wl.last_tx_ms;
+    d->last_tx_fc = wl.last_tx_fc;
+    d->last_tx_len = wl.last_tx_len;
+    d->last_tx_seq = wl.last_tx_seq;
+    d->last_tx_protocol = wl.last_tx_protocol;
+    d->last_tx_ok = wl.last_tx_ok;
     d->connected_ms = wl.connected_ms;
     d->up_ms = wl.up_ms;
     d->lost_ms = wl.lost_ms;

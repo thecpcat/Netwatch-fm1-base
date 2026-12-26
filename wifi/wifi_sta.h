@@ -35,7 +35,9 @@ enum wifi_sta_tkip_diag {
     WIFI_STA_DIAG_PAIR_HW = 16u,
     WIFI_STA_DIAG_GROUP_HW = 32u,
     WIFI_STA_GTK_EVER_ACCEPTED = 64u,
-    WIFI_STA_GTK_EVER_FAILED = 128u
+    WIFI_STA_GTK_EVER_FAILED = 128u,
+    WIFI_STA_DIAG_PAIR_BYTES = 0x100u,
+    WIFI_STA_DIAG_GROUP_BYTES = 0x200u
 };
 
 struct wifi_sta_assoc_diag {

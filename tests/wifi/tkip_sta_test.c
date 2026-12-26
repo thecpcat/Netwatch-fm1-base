@@ -281,6 +281,9 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
         return;
     }
     check(sta.gtk_id == 2u && sta.gtk_present && sta.state == WIFI_STA_STATE_CONNECTED, "initial GTK index");
+    check((sta.tkip_diag & (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES)) ==
+              (mixed ? WIFI_STA_DIAG_GROUP_BYTES : WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES),
+          "pairwise and group hardware key bytes equal expected values");
     if (mixed == 2)
         check(sta.tkip_gtk_wrapped == 80u && sta.tkip_gtk_unwrapped == 72u && !sta.tkip_gtk_stage,
               "26-byte AP IE, 40-byte TKIP KDE and six zero pad bytes preserve exact lengths without disclosure");

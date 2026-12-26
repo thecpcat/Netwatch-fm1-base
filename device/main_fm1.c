@@ -1089,11 +1089,11 @@ static char *wifi_hex(char *q, const uint8_t *p, uint32_t n, char *end)
 static void wifi_tkip_line(void)
 {
     struct plat_wifi_tkip_diag d;
-    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air ", "mac ", "gtk ", "link ", "m4 ", "loss "};
+    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air ", "mac ", "gtk ", "link ", "m4 ", "loss ", "lasttx "};
     static const char *const labels[][12] = {
         {"armed ", "state ", "pair ", "group ", "mic ", "gtkid ", "gtkver ", "diagflags "},
         {"m1rx ", "m2gen ", "m3rx ", "m4gen ", "m3_seen ", "grx ", "gtx ", "replay_hi ", "replay_lo ", "seq "},
-        {"ptk_bytes ", "gtk_bytes ", "pkey_addr ", "skey_addr ", "entry_bytes ", "pair_attr "},
+        {"ptk_bytes ", "gtk_bytes ", "pkey_addr ", "skey_addr ", "entry_bytes ", "pair_attr ", "pair_bytes_eq ", "group_bytes_eq "},
         {"group_mode ", "pair_iv ", "pair_eiv ", "group_iv ", "group_eiv "},
         {"tx_protected ", "tx_total ", "tx_err ", "eapol_tx ", "eapol_last_len ", "eapol_dma_err ",
          "reject_bits ", "last_info ", "last_body ", "last_data "},
@@ -1101,10 +1101,11 @@ static void wifi_tkip_line(void)
         {"stage ", "wrapped_len ", "unwrapped_len "},
         {"on ", "lost ", "kind ", "reason ", "age_ms ", "rx ", "tx ", "ptx ", "data ", "protected ", "kept "},
         {"generated ", "tx_call ", "tx_dma_ok ", "key_len ", "key_info ", "at_ms ", "protected ", "fc ", "diag ", "pair_attr ", "group_mode "},
-        {"at_ms ", "after_m4_ms ", "failure ", "connected_ms ", "up_ms "}
+        {"at_ms ", "after_m4_ms ", "failure ", "connected_ms ", "up_ms ", "dhcp_state ", "dhcp_ms ", "discover ", "request "},
+        {"age_ms ", "fc ", "len ", "seq ", "proto ", "dma_ok "}
     };
-    uint32_t v[10][12];
-    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u, 3u, 11u, 11u, 5u};
+    uint32_t v[11][12];
+    static const uint8_t n[] = {8u, 10u, 8u, 5u, 10u, 4u, 3u, 11u, 11u, 9u, 6u};
     uint32_t i, k;
     char b[92];
     if (!plat_wifi_tkip_diag(&d))
@@ -1115,6 +1116,8 @@ static void wifi_tkip_line(void)
     v[1][5] = d.group_rx; v[1][6] = d.group_tx; v[1][7] = d.replay_hi; v[1][8] = d.replay_lo; v[1][9] = d.seq;
     v[2][0] = d.ptk_bytes; v[2][1] = d.gtk_bytes; v[2][2] = d.pkey_addr;
     v[2][3] = d.skey_addr; v[2][4] = d.key_entry_bytes; v[2][5] = d.pair_attr;
+    v[2][6] = d.key_equal & WIFI_STA_DIAG_PAIR_BYTES ? 1u : 0u;
+    v[2][7] = d.key_equal & WIFI_STA_DIAG_GROUP_BYTES ? 1u : 0u;
     v[3][0] = d.group_mode; v[3][1] = d.pair_iv; v[3][2] = d.pair_eiv;
     v[3][3] = d.group_iv; v[3][4] = d.group_eiv;
     v[4][0] = d.tx_protected; v[4][1] = d.tx; v[4][2] = d.tx_err;
@@ -1130,6 +1133,11 @@ static void wifi_tkip_line(void)
     v[8][8] = d.m4_diag; v[8][9] = d.m4_pair_attr; v[8][10] = d.m4_group_mode;
     v[9][0] = d.lost_ms; v[9][1] = d.lost_after_m4_ms; v[9][2] = d.lost_failure;
     v[9][3] = d.connected_ms; v[9][4] = d.up_ms;
+    v[9][5] = d.dhcp_state; v[9][6] = d.dhcp_ms && own_ms() >= d.dhcp_ms ? own_ms() - d.dhcp_ms : 0u;
+    v[9][7] = d.dhcp_discover; v[9][8] = d.dhcp_request;
+    v[10][0] = d.last_tx_ms && own_ms() >= d.last_tx_ms ? own_ms() - d.last_tx_ms : 0u;
+    v[10][1] = d.last_tx_fc; v[10][2] = d.last_tx_len; v[10][3] = d.last_tx_seq;
+    v[10][4] = d.last_tx_protocol; v[10][5] = d.last_tx_ok;
     for (i = 0; i < sizeof n; i++) {
         char *q = b, *e = b + sizeof b - 1u;
         if (i == 5u && !d.mac_delta)

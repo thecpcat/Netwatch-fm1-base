@@ -504,10 +504,10 @@ struct plat_wifi_tkip_diag {
     uint32_t link_on, link_lost, link_kind, link_reason, link_age_ms;
     uint32_t link_rx, link_tx, link_protected_tx, data_rx, protected_rx, kept_rx;
     uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len, m4_info;
-    /* Last M4 submission and positive/readable hardware state, then connected service start and AP-loss timing. Client
-     * milliseconds only, never key bytes/nonces: current registers may already be cleared by wc_fail(WCF_LOST). */
     uint32_t m4_at_ms, m4_protected, m4_frame_control, m4_diag, m4_pair_attr, m4_group_mode;
     uint32_t connected_ms, up_ms, lost_ms, lost_after_m4_ms, lost_failure;
+    uint32_t key_equal, dhcp_state, dhcp_ms, dhcp_discover, dhcp_request;
+    uint32_t last_tx_ms, last_tx_fc, last_tx_len, last_tx_seq, last_tx_protocol, last_tx_ok;
 };
 int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d);
 int plat_wifi_quality(struct plat_wifi_quality *q);   /* 1: joined (or MODE AP up, or MODE JANK) and q filled; 0: q zeroed */
