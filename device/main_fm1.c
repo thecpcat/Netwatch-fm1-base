@@ -1089,7 +1089,7 @@ static char *wifi_hex(char *q, const uint8_t *p, uint32_t n, char *end)
 static void wifi_tkip_line(void)
 {
     struct plat_wifi_tkip_diag d;
-    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air ", "mac ", "gtk ", "link ", "m4 "};
+    static const char *const T[] = {"tkip ", "eapol ", "keymeta ", "regs ", "air ", "mac ", "gtk ", "link ", "m4 ", "loss "};
     static const char *const labels[][12] = {
         {"armed ", "state ", "pair ", "group ", "mic ", "gtkid ", "gtkver ", "diagflags "},
         {"m1rx ", "m2gen ", "m3rx ", "m4gen ", "m3_seen ", "grx ", "gtx ", "replay_hi ", "replay_lo ", "seq "},
@@ -1100,10 +1100,11 @@ static void wifi_tkip_line(void)
         {"tx_ack_now ", "tx_rety_now ", "tx_lost_now ", "rxover_now "},
         {"stage ", "wrapped_len ", "unwrapped_len "},
         {"on ", "lost ", "kind ", "reason ", "age_ms ", "rx ", "tx ", "ptx ", "data ", "protected ", "kept "},
-        {"generated ", "tx_call ", "tx_dma_ok ", "key_len ", "key_info "}
+        {"generated ", "tx_call ", "tx_dma_ok ", "key_len ", "key_info ", "at_ms ", "protected ", "fc ", "diag ", "pair_attr ", "group_mode "},
+        {"at_ms ", "after_m4_ms ", "failure ", "connected_ms ", "up_ms "}
     };
-    uint32_t v[9][12];
-    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u, 3u, 11u, 5u};
+    uint32_t v[10][12];
+    static const uint8_t n[] = {8u, 10u, 6u, 5u, 10u, 4u, 3u, 11u, 11u, 5u};
     uint32_t i, k;
     char b[92];
     if (!plat_wifi_tkip_diag(&d))
@@ -1125,6 +1126,10 @@ static void wifi_tkip_line(void)
     v[7][4] = d.link_age_ms; v[7][5] = d.link_rx; v[7][6] = d.link_tx; v[7][7] = d.link_protected_tx;
     v[7][8] = d.data_rx; v[7][9] = d.protected_rx; v[7][10] = d.kept_rx;
     v[8][0] = d.m4_generated; v[8][1] = d.m4_tx_calls; v[8][2] = d.m4_tx_dma_ok; v[8][3] = d.m4_key_len; v[8][4] = d.m4_info;
+    v[8][5] = d.m4_at_ms; v[8][6] = d.m4_protected; v[8][7] = d.m4_frame_control;
+    v[8][8] = d.m4_diag; v[8][9] = d.m4_pair_attr; v[8][10] = d.m4_group_mode;
+    v[9][0] = d.lost_ms; v[9][1] = d.lost_after_m4_ms; v[9][2] = d.lost_failure;
+    v[9][3] = d.connected_ms; v[9][4] = d.up_ms;
     for (i = 0; i < sizeof n; i++) {
         char *q = b, *e = b + sizeof b - 1u;
         if (i == 5u && !d.mac_delta)

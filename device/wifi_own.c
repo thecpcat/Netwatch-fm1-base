@@ -340,6 +340,8 @@ static struct {
     struct wifi_ip ip;
     uint32_t n_rx, n_kept, n_tx, n_tx_protected, n_tx_err;
     uint32_t m4_generated, m4_tx_calls, m4_tx_dma_ok, m4_key_len, m4_info;
+    uint32_t m4_at_ms, m4_frame_control, m4_diag, m4_pair_attr, m4_group_mode;
+    uint32_t connected_ms, up_ms, lost_ms, lost_after_m4_ms, lost_failure;
     struct plat_wifi_arp_diag arp;
 #if FM1B_WIFI_AP
     uint8_t ap;                                   /* MODE AP: the service is the access point's (wifi_own_ap.c) */
@@ -567,6 +569,8 @@ static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /*
         wt_heard(rssi);
         if ((f[0] == 0xC0u || f[0] == 0xA0u) && !memcmp(f + 4, wl.sta.mac, 6)) {
             wl.lost = 1;
+            wl.lost_ms = own_ms();
+            wl.lost_after_m4_ms = wl.m4_at_ms ? wl.lost_ms - wl.m4_at_ms : 0u;
             wl.lost_kind = f[0];
             wl.lost_reason = len >= 26u ? (uint32_t)f[24] | (uint32_t)f[25] << 8 : 0u;
         }
@@ -670,6 +674,7 @@ static void wl_attach(const struct wifi_sta *s)  /* the join ended connected: ke
 static void wl_start(void)                        /* the station is joined: DHCP, then the app's ports */
 {
     int64_t now = own_us();
+    wl.up_ms = own_ms();
     wifi_ip_init(&wl.ip, wl.sta.mac, wl.sta.bssid, own_rand);
     own_ip_attach();
     wifi_ip_join(&wl.ip, own_group);
@@ -1090,6 +1095,13 @@ static void wc_fail(uint32_t why)
     session->gtk_present = 0;
     session->gtk_id = 0;
     wc.tkip_attempt = 0;
+    if (why == WCF_LOST && wl.lost) {
+        wl.lost_failure = why;
+        if (!wl.lost_ms)
+            wl.lost_ms = own_ms();
+        if (!wl.lost_after_m4_ms && wl.m4_at_ms)
+            wl.lost_after_m4_ms = wl.lost_ms - wl.m4_at_ms;
+    }
     wc.fail = (uint8_t)why;
     wc.fails++;
     wc_to(WC_FAIL);
@@ -1100,6 +1112,11 @@ static void wc_m4_send(uint32_t len, uint32_t generated)
 {
     wl.m4_generated += generated;
     wl.m4_tx_calls++;
+    wl.m4_at_ms = own_ms();
+    wl.m4_frame_control = (uint32_t)own_frame()[0] | (uint32_t)own_frame()[1] << 8;
+    wl.m4_diag = wc.sta.tkip_diag;
+    wl.m4_pair_attr = fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1));
+    wl.m4_group_mode = wc.sta.gtk_id ? fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) >> (4u * wc.sta.gtk_id) & 0xFu : 0u;
     wl.m4_info = (uint32_t)own_frame()[37] << 8 | own_frame()[38];
     wl.m4_key_len = (uint32_t)own_frame()[39] << 8 | own_frame()[40];
     wl.m4_tx_dma_ok += wc_send(len) == 0;
@@ -1217,6 +1234,8 @@ static void wc_start_auth(void)
         return;
     }
     wl.m4_generated = wl.m4_tx_calls = wl.m4_tx_dma_ok = wl.m4_key_len = wl.m4_info = 0;
+    wl.m4_at_ms = wl.m4_frame_control = wl.m4_diag = wl.m4_pair_attr = wl.m4_group_mode = 0;
+    wl.connected_ms = wl.up_ms = 0;
     wc.sta.state = WIFI_STA_STATE_AUTH;
     wc.tries = 0;
     wc_to(WC_PRE);
@@ -1430,6 +1449,7 @@ static void wc_poll(void)                         /* once a main-loop pass: one 
     case WC_HS:
         own_rx(wc_on_join, 24u);
         if (wc.sta.state == WIFI_STA_STATE_CONNECTED) {
+            wl.connected_ms = own_ms();
             wl_attach(&wc.sta);
             if (wn_put(&wn_st, wc.ap.ssid, wc.ap.ssid_len, wc.sta.pmk) == 0) {
                 own_store_changed();
@@ -1669,6 +1689,17 @@ int plat_wifi_tkip_diag(struct plat_wifi_tkip_diag *d)
     d->m4_tx_dma_ok = wl.m4_tx_dma_ok;
     d->m4_key_len = wl.m4_key_len;
     d->m4_info = wl.m4_info;
+    d->m4_at_ms = wl.m4_at_ms;
+    d->m4_protected = (wl.m4_frame_control & 0x4000u) != 0;
+    d->m4_frame_control = wl.m4_frame_control;
+    d->m4_diag = wl.m4_diag;
+    d->m4_pair_attr = wl.m4_pair_attr;
+    d->m4_group_mode = wl.m4_group_mode;
+    d->connected_ms = wl.connected_ms;
+    d->up_ms = wl.up_ms;
+    d->lost_ms = wl.lost_ms;
+    d->lost_after_m4_ms = wl.lost_after_m4_ms;
+    d->lost_failure = wl.lost_failure;
     return 1;
 }
 int plat_wifi_state(void)
