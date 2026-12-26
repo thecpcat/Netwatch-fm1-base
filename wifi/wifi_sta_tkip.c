@@ -232,10 +232,8 @@ static int wt_install_pair(const struct wifi_sta *sta)
     uint8_t pair[32];
     memset(pair, 0, sizeof pair);
     memcpy(pair, sta->ptk.tk, 16u);
-    /* WPAInstallPairwiseKey passes the TKIP PTK's TX MIC, then RX MIC: pTxMic=Key[16], pRxMic=Key[24].
-     * AsicAddPairwiseKeyEntry writes TK/TX-MIC/RX-MIC; unlike shared-table installation, no argument reversal. */
-    memcpy(pair + 16u, sta->ptk.tk + 16u, 8u);
-    memcpy(pair + 24u, sta->ptk.tk + 24u, 8u);
+    memcpy(pair + 16u, sta->ptk.tk + 24u, 8u);
+    memcpy(pair + 24u, sta->ptk.tk + 16u, 8u);
     fm1_wifi_addr_wr(FM1_WIFI_WCID_ADDR(1), sta->bssid, 0u);
     fm1_wifi_key_wr32(FM1_WIFI_PKEY(1), pair);
     fm1_wifi_mac_wr(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_HW_CIPHER_TKIP << 1 | 1u);

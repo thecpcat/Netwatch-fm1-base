@@ -287,9 +287,14 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     if (mixed == 2)
         check(sta.tkip_gtk_wrapped == 80u && sta.tkip_gtk_unwrapped == 72u && !sta.tkip_gtk_stage,
               "26-byte AP IE, 40-byte TKIP KDE and six zero pad bytes preserve exact lengths without disclosure");
-    if (!mixed)
-        row(FM1_WIFI_PKEY(1), (const uint8_t *)sta.ptk.tk, "TKIP directional pairwise row");
-    else {
+    if (!mixed) {
+        uint8_t directional[32];
+        memcpy(directional, sta.ptk.tk, 16u);
+        memcpy(directional + 16u, sta.ptk.tk + 24u, 8u);
+        memcpy(directional + 24u, sta.ptk.tk + 16u, 8u);
+        check(memcmp(sta.ptk.tk + 16u, sta.ptk.tk + 24u, 8u), "TKIP fixture has distinct TX/RX MIC halves");
+        row(FM1_WIFI_PKEY(1), directional, "TKIP pairwise STA TX/RX to table TX/RX conversion");
+    } else {
         uint8_t expected[32];
         memset(expected, 0, sizeof expected);
         memcpy(expected, sta.ptk.tk, 16u);
