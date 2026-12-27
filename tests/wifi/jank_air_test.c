@@ -122,7 +122,7 @@ static int lk_tx(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint32
 {
     struct unit *s = ctx;
     uint8_t b[FRAME_MAX];
-    uint32_t len = wifi_ip_send_udp(&s->ip, LK_MCAST_PORT, ip, port, p, n, b);
+    uint32_t len = wifi_ip_send_udp(&s->ip, LK_MCAST_PORT, ip, port, p, n, b, sizeof b);
     if (!len)
         return -1;
     air_send(s, b, len);
@@ -154,7 +154,7 @@ static void unit_rx(struct unit *r, const struct rxf *q, int64_t now)
         wifi_ip_arp_learn(&r->ip, ip, q->f + 10);
     if (!wifi_ip_early_filter(&r->ip, q->f, q->n))
         return;
-    if (wifi_ip_rx_frame(&r->ip, q->f, q->n, now, b, &tl) == 1 && tl)
+    if (wifi_ip_rx_frame(&r->ip, q->f, q->n, now, b, sizeof b, &tl) == 1 && tl)
         air_send(r, b, tl);
 }
 static void unit_pass(struct unit *p)
@@ -308,7 +308,7 @@ int main(void)
     /* the frames */
     reset();
     unit_on(0, 1, 0, 1000, 2000);
-    n = wifi_ip_send_udp(&u[0].ip, LK_MCAST_PORT, LK_MCAST_IP, LK_MCAST_PORT, (const uint8_t *)"x", 1, f);
+    n = wifi_ip_send_udp(&u[0].ip, LK_MCAST_PORT, LK_MCAST_IP, LK_MCAST_PORT, (const uint8_t *)"x", 1, f, sizeof f);
     check(n && f[0] == 0x08u && f[1] == 0u, "a data frame: open, neither ToDS nor FromDS");
     check(!memcmp(f + 4, "\x01\x00\x5e\x4c\x4e\x4b", 6), "addr1: Link's group's multicast address");
     check(!memcmp(f + 10, u[0].mac, 6) && !memcmp(f + 16, u[0].n.bssid, 6), "addr2 the sender, addr3 the group's BSSID");
@@ -339,7 +339,7 @@ int main(void)
         a[46] = 169, a[47] = 254, a[48] = 9, a[49] = 9;
         a[56] = (uint8_t)(u[0].ip.ip >> 24), a[57] = (uint8_t)(u[0].ip.ip >> 16), a[58] = (uint8_t)(u[0].ip.ip >> 8), a[59] = (uint8_t)u[0].ip.ip;
         check(jn_heard(&u[0].n, a, 60, -50, 0) && wifi_ip_early_filter(&u[0].ip, a, 60) &&
-              wifi_ip_rx_frame(&u[0].ip, a, 60, 0, r, &tl) == 1 && tl, "a who-has for our address: answered");
+              wifi_ip_rx_frame(&u[0].ip, a, 60, 0, r, sizeof r, &tl) == 1 && tl, "a who-has for our address: answered");
         check(r[1] == 0u && !memcmp(r + 4, a + 10, 6) && !memcmp(r + 16, u[0].n.bssid, 6), "the answer: an ad-hoc frame to the asker");
     }
 

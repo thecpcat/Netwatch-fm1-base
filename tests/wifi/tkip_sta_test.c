@@ -12,6 +12,7 @@
 
 static const uint8_t T_RSN[] = {48,20,1,0,0,15,172,2,1,0,0,15,172,2,1,0,0,15,172,2,0,0};
 static const uint8_t M_RSN[] = {48,20,1,0,0,15,172,2,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
+static const uint8_t C_RSN[] = {48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
 static const uint8_t PORTAL_RSN[] = {48,24,1,0,0,15,172,2,2,0,0,15,172,4,0,15,172,2,1,0,0,15,172,2,0,0};
 static const char PTK[] = "96d85f1140d2feeb40474eacea3d278e66c7885a1100ba6cfe7dd4025229b23f56664da6c9d8d0621ce3b826e8a23d71c9e379152933d9bfe5192fd53a9ba43f";
 static const char M2[] = "0103007502010900000000000000000001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf0000000000000000000000000000000000000000000000000000000000000000d3c5313ca7ba7142e4a99ce086c0e4f7001630140100000fac020100000fac020100000fac020000";
@@ -24,6 +25,7 @@ static const char M4_MIC[] = "a9d021b7cd642d93ce90235e0d9ea406";
 static uint32_t records[0x7100 / 2], word[0x7100 / 4u], used[0x7100 / 4u];
 static uint32_t writes_n;
 static int failures;
+static int bad_shared_mode;
 
 static void check(int yes, const char *name)
 {
@@ -66,6 +68,8 @@ static void record(uint32_t r, uint32_t v)
 }
 static uint32_t record_read(uint32_t r)
 {
+    if (bad_shared_mode && r == FM1_WIFI_SKEY_MODE)
+        return 0;
     return r / 4u < sizeof word / sizeof word[0] && used[r / 4u] ? word[r / 4u] : 0u;
 }
 static uint32_t number(uint32_t r, uint32_t a, uint32_t b)
@@ -135,6 +139,10 @@ static uint32_t gtk_kde(uint8_t *p, uint32_t id, const uint8_t gtk[32])
     memcpy(p + 8u, gtk, 32u);
     return 40u;
 }
+static uint32_t initial_m3_len(const struct wifi_sta *sta)
+{
+    return 107u + ((sta->ap_rsn_len + (sta->group == WN_CIPHER_CCMP ? 24u : 40u) + 7u) & ~7u);
+}
 static int begin(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
                  uint8_t m2[256], uint8_t m3[256])
 {
@@ -153,11 +161,11 @@ static int begin(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
         return -1;
     if (frame(sta, m1, 0x88u | sta->mic_version, 1u, anonce, 0, 0u) != 99u)
         return -2;
-    result = wifi_sta_tkip_rx(sta, m1, 99u, m2, &out);
+    result = wifi_sta_rx_eapol(sta, m1, 99u, m2, &out);
     if (result != 1 || out != 121u) {
             return -2;
     }
-    if (wifi_sta_tkip_rx(sta, m1, 99u, m2_again, &out_again) != 1 || out_again != out ||
+    if (wifi_sta_rx_eapol(sta, m1, 99u, m2_again, &out_again) != 1 || out_again != out ||
         memcmp(m2_again, m2, out))
         return -7;
     decode(PTK, expected);
@@ -171,18 +179,23 @@ static int begin(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
         check(n == 161u, "known M3 length");
     } else {
         uint8_t plain[72] = {0}, wrapped[80];
-        uint32_t m = (rsn_len + 47u) & ~7u;
+        uint32_t m = (rsn_len + (sta->group == WN_CIPHER_CCMP ? 24u : 40u) + 7u) & ~7u;
         if (m > sizeof plain)
             return -8;
-        gtk_kde(plain + rsn_len, 2u, (const uint8_t[32]){0});
+        if (sta->group == WN_CIPHER_CCMP) {
+            memcpy(plain + rsn_len, "\xDD\x16\x00\x0F\xAC\x01", 6u);
+            plain[rsn_len + 6u] = 2u;
+        } else {
+            gtk_kde(plain + rsn_len, 2u, (const uint8_t[32]){0});
+        }
         memcpy(plain, rsn, rsn_len);
-        for (i = 0; i < 32u; i++)
+        for (i = 0; i < (sta->group == WN_CIPHER_CCMP ? 16u : 32u); i++)
             plain[rsn_len + 8u + i] = (uint8_t)i;
         wc_aes_wrap(sta->ptk.kek, plain, m, wrapped);
         frame(sta, m3, 0x13CAu, 2u, anonce, wrapped, m + 8u);
         n = 107u + m;
     }
-    return n == 161u || n == 171u || n == 179u ? 1 : -8;
+    return n == 155u || n == 161u || n == 171u || n == 179u ? 1 : -8;
 }
 static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
                  uint8_t m2[256], uint8_t m3[256], uint8_t m4[256])
@@ -192,7 +205,7 @@ static int start(struct wifi_sta *sta, const uint8_t *rsn, uint32_t rsn_len,
     int result = begin(sta, rsn, rsn_len, m2, m3);
     if (result != 1)
         return result;
-    n = sta->mic_version == 1u ? 161u : 107u + ((sta->ap_rsn_len + 47u) & ~7u);
+    n = sta->mic_version == 1u ? 161u : initial_m3_len(sta);
     check(((uint32_t)m2[5] << 8 | m2[6]) == (sta->mic_version | SPEC_PAIRWISE | SPEC_MIC) &&
           !(((uint32_t)m2[5] << 8 | m2[6]) & (SPEC_ACK | SPEC_SECURE)), "M2 exact Pairwise and MIC spec flags");
     out = 0u;
@@ -236,34 +249,49 @@ static uint32_t group(struct wifi_sta *sta, uint8_t *out, uint32_t replay, uint3
     uint8_t plain[40], wrapped[48];
     uint32_t n;
     memset(out, 0, 256u);
-    gtk_kde(plain, id, gtk);
+    if (sta->group == WN_CIPHER_CCMP) {
+        memcpy(plain, "\xDD\x16\x00\x0F\xAC\x01", 6u);
+        plain[6] = (uint8_t)id;
+        memcpy(plain + 8u, gtk, 16u);
+        n = 24u;
+    } else {
+        n = gtk_kde(plain, id, gtk);
+    }
     if (version == 1u) {
         out[49] = 0x31u;
-        assert(wc_rsn_key_data(out + 49u, sta->ptk.kek, plain, 40u, wrapped));
-        n = 40u;
+        assert(wc_rsn_key_data(out + 49u, sta->ptk.kek, plain, n, wrapped));
     } else {
         memset(wrapped, 0, sizeof wrapped);
-        wc_aes_wrap(sta->ptk.kek, plain, 40u, wrapped);
-        n = 48u;
+        wc_aes_wrap(sta->ptk.kek, plain, n, wrapped);
+        n += 8u;
     }
     n = frame(sta, out, 0x1380u | version | (id << 4u), replay, 0, wrapped, n);
     out[49] = 0x31u;
     assert(!wifi_sta_tkip_mic(sta, out, n, out + 81u));
     return n;
 }
+static uint32_t shared_mode(const struct wifi_sta *sta)
+{
+    return (sta->group == WN_CIPHER_CCMP ? FM1_WIFI_CIPHER_CCMP : FM1_WIFI_HW_CIPHER_TKIP) << (4u * sta->gtk_id);
+}
+static uint32_t shared_iv(const struct wifi_sta *sta)
+{
+    return 0x20000001u | (uint32_t)sta->gtk_id << 30u;
+}
 static void row(uint32_t r, const uint8_t expected[32], const char *name)
 {
     uint32_t i;
     check(used[r / 4u], name);
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < 8; i++) {
         check(used[(r + 4 * i) / 4u] && word[(r + 4 * i) / 4u] == le32(expected + 4 * i), name);
+    }
 }
 static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, int mixed)
 {
     struct wifi_sta sta;
     uint8_t m2[256], m3[256], m4[256], g[256], r[256], initial[99];
     uint8_t first[32], different[32];
-    uint32_t n, m3_n, out = 0u, a, i;
+    uint32_t n, m3_n, out = 0u, a, i, rekey_mode;
     int result;
     reset_log();
     wifi_sta_set_test_mac_wr(record);
@@ -282,7 +310,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     }
     check(sta.gtk_id == 2u && sta.gtk_present && sta.state == WIFI_STA_STATE_CONNECTED, "initial GTK index");
     check((sta.tkip_diag & (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES)) ==
-              (mixed ? WIFI_STA_DIAG_GROUP_BYTES : WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES),
+              (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES),
           "pairwise and group hardware key bytes equal expected values");
     if (mixed == 2)
         check(sta.tkip_gtk_wrapped == 80u && sta.tkip_gtk_unwrapped == 72u && !sta.tkip_gtk_stage,
@@ -302,15 +330,19 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
         check(number(FM1_WIFI_SKEY_MODE, 0u, writes_n) == 1u,
               "CCMP pairwise install has no shared-table side effect before the separate GTK install");
     }
-    {
+    if (sta.group == WN_CIPHER_TKIP) {
         uint8_t directional[32];
         memcpy(directional, sta.gtk, 16u);
         memcpy(directional + 16u, sta.gtk + 24u, 8u);
         memcpy(directional + 24u, sta.gtk + 16u, 8u);
-        row(FM1_WIFI_SKEY(2), directional, "SDK group RX/TX to table TX/RX conversion");
+        row(FM1_WIFI_SKEY(2), directional, "TKIP SDK group RX/TX to table TX/RX conversion");
+    } else {
+        uint8_t expected[32] = {0};
+        memcpy(expected, sta.gtk, 16u);
+        row(FM1_WIFI_SKEY(2), expected, "CCMP GTK key and zero upper row");
     }
-    check(word[FM1_WIFI_SKEY_MODE / 4u] == FM1_WIFI_HW_CIPHER_TKIP << (4u * sta.gtk_id), "installed shared mode only");
-    check(word[FM1_WIFI_SIV(2) / 4u] == 0xA0000001u && !word[FM1_WIFI_SEIV(2) / 4u], "initial shared IV and key id");
+    check(word[FM1_WIFI_SKEY_MODE / 4u] == shared_mode(&sta), "negotiated shared mode only");
+    check(word[FM1_WIFI_SIV(2) / 4u] == shared_iv(&sta) && !word[FM1_WIFI_SEIV(2) / 4u], "initial shared IV and key id");
     check(word[FM1_WIFI_IVEIV(1) / 4u] == 0x20000001u && !word[(FM1_WIFI_IVEIV(1) + 4u) / 4u], "initial pairwise TSC");
     if (!mixed)
         check(before(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_IVEIV(1)) &&
@@ -319,7 +351,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
               before(FM1_WIFI_SKEY(2), FM1_WIFI_SKEY_MODE) &&
               before(FM1_WIFI_SKEY_MODE, FM1_WIFI_SIV(2)),
           "shared table, mode and initial IV per SDK WPAInstallSharedKey");
-    m3_n = sta.mic_version == 1u ? 161u : 107u + ((sta.ap_rsn_len + 47u) & ~7u);
+    m3_n = sta.mic_version == 1u ? 161u : initial_m3_len(&sta);
     memcpy(initial, m4, 99u);
     a = writes_n;
     out = 0u;
@@ -330,6 +362,7 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     }
     n = group(&sta, g, replay, id, first, sta.mic_version);
     a = writes_n;
+    rekey_mode = word[FM1_WIFI_SKEY_MODE / 4u];
     check(wifi_sta_tkip_rx(&sta, g, n, r, &out) == 1 && out == 99u, "valid group rekey");
     check(number(FM1_WIFI_IVEIV(1), a, writes_n) == 0u && !number(FM1_WIFI_WCID_ATTR(1), a, writes_n), "group rekey never resets pair TSC");
     check(((uint32_t)r[5] << 8 | r[6]) == (sta.mic_version | SPEC_SECURE | SPEC_MIC) &&
@@ -338,10 +371,10 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     check(sta.tkip_last_info == ((0x1380u | sta.mic_version) + (id << 4u)) && !sta.tkip_reject &&
           sta.tkip_last_body == n && sta.tkip_last_data == n - 99u, "nonsecret group input diagnostics");
     check(sta.gtk_id == id && !memcmp(sta.gtk, first, 32u), "group replacement accepted");
-    check((word[FM1_WIFI_SKEY_MODE / 4u] & (0xFu << (4u * id))) ==
-              FM1_WIFI_HW_CIPHER_TKIP << (4u * id) &&
-              (word[FM1_WIFI_SKEY_MODE / 4u] & 0xF00u) == 0x300u,
-          "replacement TKIP mode preserves the previous shared key mode");
+    check((word[FM1_WIFI_SKEY_MODE / 4u] & (0xFu << (4u * id))) == shared_mode(&sta) &&
+              (word[FM1_WIFI_SKEY_MODE / 4u] & ~(0xFu << (4u * id))) ==
+                  (rekey_mode & ~(0xFu << (4u * id))),
+          "replacement shared mode preserves the unrelated shared key mode");
     check(!memcmp(r + 9u, g + 9u, 8u) && sta.replay_cnt == replay,
           "group reply carries the authenticated replay counter");
     check(sta.tkip_group_rx == 1u && sta.tkip_group_tx == 1u, "accepted group diagnostic counts");
@@ -361,7 +394,6 @@ static void broadcast(const uint8_t second[32], uint32_t id, uint32_t replay, in
     check(wifi_sta_tkip_rx(&sta, g, n, r, &out) < 0 && out == 0u && writes_n == a &&
           sta.tkip_reject & (1u << WT_BAD_INFO), "group Error flag refused with safe reason");
     wifi_sta_set_test_mac_wr(0);
-    wifi_sta_set_test_mac_rd(0);
 }
 static uint32_t initial3(struct wifi_sta *sta, uint8_t m3[256], uint8_t m4[256])
 {
@@ -746,6 +778,90 @@ static void clear_reset(void)
     }
     check(intact && !word[FM1_WIFI_WCID_ATTR(1) / 4u] && !word[FM1_WIFI_SKEY_MODE / 4u], "extended clear preserves adjacent rows and resets negotiated entry");
 }
+static void selected_ccmp(void)
+{
+    struct wifi_sta sta;
+    struct wn_ap ap = {0};
+    uint8_t beacon[42 + sizeof C_RSN] = {0}, m2[256], m3[256], m4[256], again[256], pair[32] = {0}, adjacent[32];
+    uint32_t n, out = 0, a, i, other;
+    int result;
+    memcpy(beacon + 16, "\x00\x14\x6c\xe6\xb0\x20", 6u);
+    beacon[0] = 0x80u;
+    beacon[34] = 0x10u;
+    beacon[36] = 0u;
+    beacon[37] = 4u;
+    memcpy(beacon + 38, "test", 4u);
+    memcpy(beacon + 42, C_RSN, sizeof C_RSN);
+    check(wn_parse_beacon(beacon, sizeof beacon, 1u, -40, &ap) && ap.rsn_len == sizeof C_RSN &&
+          wn_rsn_select(ap.rsn, ap.rsn_len, 1u, 0, 0) == WN_PS_CCMP,
+          "pure CCMP beacon fixture");
+    if (ap.rsn_len != sizeof C_RSN)
+        return;
+    reset_log();
+    result = begin(&sta, ap.rsn, ap.rsn_len, m2, m3);
+    check(result == 1 && sta.pairwise == WN_CIPHER_CCMP && sta.group == WN_CIPHER_CCMP,
+          "pure CCMP production fixture");
+    if (result != 1 || sta.group != WN_CIPHER_CCMP || sta.pairwise != WN_CIPHER_CCMP)
+        return;
+    n = initial_m3_len(&sta);
+    result = wifi_sta_rx_eapol(&sta, m3, n, m4, &out);
+    check(result == 1 && out == 99u && sta.state == WIFI_STA_STATE_CONNECTED,
+          "selected CCMP M3 production dispatch");
+    if (result != 1 || out != 99u || sta.state != WIFI_STA_STATE_CONNECTED)
+        return;
+    check(sta.gtk_present && sta.gtk_id == 2u, "selected CCMP authenticated GTK");
+    if (!sta.gtk_present)
+        return;
+    memcpy(pair, sta.ptk.tk, 16u);
+    row(FM1_WIFI_PKEY(1), pair, "selected CCMP pairwise PTK");
+    row(FM1_WIFI_SKEY(sta.gtk_id), sta.gtk, "selected CCMP M3 shared GTK");
+    check((word[FM1_WIFI_SKEY_MODE / 4u] & (0xFu << (4u * sta.gtk_id))) ==
+              (uint32_t)FM1_WIFI_CIPHER_CCMP << (4u * sta.gtk_id),
+          "selected CCMP M3 hardware group mode");
+    check(word[FM1_WIFI_WCID_ATTR(1) / 4u] == (FM1_WIFI_CIPHER_CCMP << 1u | 1u) &&
+          (sta.tkip_diag & (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES |
+                            WIFI_STA_DIAG_PAIR_HW | WIFI_STA_DIAG_GROUP_HW)) ==
+              (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES |
+               WIFI_STA_DIAG_PAIR_HW | WIFI_STA_DIAG_GROUP_HW),
+          "selected CCMP hardware read-back");
+    a = writes_n;
+    out = 0;
+    result = wifi_sta_rx_eapol(&sta, m3, n, again, &out);
+    check(result == 1 && out == 99u && !memcmp(m4, again, 99u) && writes_n == a,
+          "selected CCMP M3 replay responds without reinstalling keys");
+    memset(adjacent, 0x5Au, sizeof adjacent);
+    other = sta.gtk_id == 3u ? 2u : 3u;
+    fm1_wifi_key_wr32(FM1_WIFI_SKEY(other), adjacent);
+    a = writes_n;
+    wifi_sta_clear_session_keys(&sta);
+    check(writes_n == a + 24u, "CCMP session clear has bounded register count");
+    for (i = 0; i < 8u; i++)
+        check(!word[(FM1_WIFI_PKEY(1) + 4u * i) / 4u] &&
+              !word[(FM1_WIFI_SKEY(sta.gtk_id) + 4u * i) / 4u] &&
+              word[(FM1_WIFI_SKEY(other) + 4u * i) / 4u] == le32(adjacent + 4u * i),
+              "CCMP clear resets only the negotiated key rows");
+    check(!word[FM1_WIFI_WCID_ATTR(1) / 4u] &&
+          (word[FM1_WIFI_SKEY_MODE / 4u] & (0xFu << (4u * sta.gtk_id))) == 0,
+          "CCMP clear resets negotiated modes");
+}
+static void selected_ccmp_readback_failure(void)
+{
+    struct wifi_sta sta;
+    uint8_t m2[256], m3[256], m4[256];
+    uint32_t out = 123u;
+    int result;
+    reset_log();
+    if (begin(&sta, C_RSN, sizeof C_RSN, m2, m3) != 1) {
+        check(0, "CCMP read-back negative fixture");
+        return;
+    }
+    bad_shared_mode = 1;
+    result = wifi_sta_rx_eapol(&sta, m3, initial_m3_len(&sta), m4, &out);
+    bad_shared_mode = 0;
+    check(result < 0 && !out && sta.state == WIFI_STA_STATE_FAILED &&
+          !(sta.tkip_diag & WIFI_STA_DIAG_INSTALLED),
+          "CCMP shared mode read-back failure rejects connection");
+}
 static void selected(void)
 {
     struct wifi_sta sta;
@@ -766,7 +882,10 @@ int main(void)
 {
     uint8_t gtk[32], i;
     wifi_sta_set_test_mac_wr(record);
+    wifi_sta_set_test_mac_rd(record_read);
     selected();
+    selected_ccmp();
+    selected_ccmp_readback_failure();
     for (i = 0; i < 32u; i++)
         gtk[i] = (uint8_t)(0x30u + i);
     broadcast(gtk, 1u, 3u, 0);

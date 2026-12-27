@@ -219,17 +219,17 @@ static void dhcp_ping(const struct client *A)     /* section 6: DHCP, ARP, ping 
     wifi_ip_init(&cip, A->mac, AP_MAC, own_rand);
     cip.protect = 1;
     mark = ntx;
-    rx(f, wifi_ip_dhcp_start(&cip, f));
+    rx(f, wifi_ip_dhcp_start(&cip, f, sizeof f));
     check(ntx == mark + 1u && txlog[mark % TXMAX].wcid == 1u && txlog[mark % TXMAX].ack == 1u && (txlog[mark % TXMAX].f[1] & 0x40),
           "DHCP Discover: an Offer back, protected, at WCID 1, unicast");
     n = txlog[mark % TXMAX].len;
     memcpy(o, txlog[mark % TXMAX].f, n);
-    check(wifi_ip_rx_frame(&cip, o, n, now_us(), f, &on) == 1 && on > 0u, "the client takes the Offer and asks (Request)");
+    check(wifi_ip_rx_frame(&cip, o, n, now_us(), f, sizeof f, &on) == 1 && on > 0u, "the client takes the Offer and asks (Request)");
     mark = ntx;
     rx(f, on);
     n = txlog[mark % TXMAX].len;
     memcpy(o, txlog[mark % TXMAX].f, n);
-    (void)wifi_ip_rx_frame(&cip, o, n, now_us(), f, &on);
+    (void)wifi_ip_rx_frame(&cip, o, n, now_us(), f, sizeof f, &on);
     check(cip.dhcp_state == WIFI_IP_DHCP_BOUND && cip.ip == 0xC0A80402u && cip.gw == 0xC0A80401u, "the Ack: bound to 192.168.4.2, the AP as the router");
     check(wa.m->n.dhcp == 2u, "the server counted two replies");
     {
@@ -629,7 +629,7 @@ int main(void)
             uint8_t omac[6] = {2, 0x11, 0x22, 0x33, 0x66, 0x77};
             uint32_t g0 = group_rx, m0;
             wifi_ip_ibss_init(&o, omac, jnk.n.bssid, 0xA9FE0505u, 0);
-            n = wifi_ip_send_udp(&o, 20808, 0xE04C4E4Bu, 20808, (const uint8_t *)"LINK", 4, fr);
+            n = wifi_ip_send_udp(&o, 20808, 0xE04C4E4Bu, 20808, (const uint8_t *)"LINK", 4, fr, sizeof fr);
             jn_rx(fr, n, -40, now_us());
             check(group_rx == g0 + 1u, "a group datagram of another unit reaches the app's port");
             check(plat_wifi_jank() == 1, "one FM-1 heard");
@@ -643,7 +643,7 @@ int main(void)
                 struct wifi_ip c2;
                 uint32_t mine = wl.ip.ip, g1 = group_rx;
                 wifi_ip_ibss_init(&c2, omac, jnk.n.bssid, mine, 0);
-                n = wifi_ip_send_udp(&c2, 20808, 0xE04C4E4Bu, 20808, (const uint8_t *)"LINK", 4, fr);
+                n = wifi_ip_send_udp(&c2, 20808, 0xE04C4E4Bu, 20808, (const uint8_t *)"LINK", 4, fr, sizeof fr);
                 jn_rx(fr, n, -40, now_us());
                 check(wl.ip.ip != mine && (wl.ip.ip >> 16) == 0xA9FEu && group_rx == g1, "another unit with our address: a new draw");
             }

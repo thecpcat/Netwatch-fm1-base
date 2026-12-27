@@ -64,7 +64,8 @@ static uint32_t to_ds(uint8_t *f, uint16_t type, uint8_t qos)
 /* the DHCP server the way the firmware wires it: wifi_ap_dhcp_reply, built into the client's own MAC */
 static struct wifi_ap_dhcp dhcp;
 static uint32_t srv_calls;
-static uint32_t test_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx)
+static uint32_t test_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx,
+                         uint32_t tx_cap)
 {
     uint8_t rep[WIFI_AP_DHCP_MSG_MAX];
     uint32_t rl = wifi_ap_dhcp_reply(&dhcp, msg, n, rep);
@@ -72,7 +73,7 @@ static uint32_t test_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint
     srv_calls++;
     if (!rl)
         return 0;
-    return wifi_ip_reply_udp(wip, rep + 28, 0xFFFFFFFFu, 67, 68, rep, rl, tx);
+    return wifi_ip_reply_udp(wip, rep + 28, 0xFFFFFFFFu, 67, 68, rep, rl, tx, tx_cap);
 }
 
 int main(void)
@@ -87,7 +88,7 @@ int main(void)
     wifi_ip_ap_init(&wip, ap_mac, AP_IP, test_rand);
     check(wip.ap == 1 && wip.ip == AP_IP && wip.netmask == 0xFFFFFF00u, "AP init: our address, a /24");
     check(wip.dhcp_state == WIFI_IP_DHCP_BOUND && memcmp(wip.bssid, ap_mac, 6) == 0, "AP init: no DHCP client to run, BSSID = us");
-    check(wifi_ip_poll(&wip, 100000000, tx) == 0, "AP: the IP poll sends nothing (no Discover, no membership report)");
+    check(wifi_ip_poll(&wip, 100000000, tx, sizeof tx) == 0, "AP: the IP poll sends nothing (no Discover, no membership report)");
 
     /* 2. a client's ARP request for us: answered FromDS to the client, the client's address learned */
     off = to_ds(f, 0x0806, 0);
@@ -95,7 +96,7 @@ int main(void)
     memcpy(f + off + 8, cl_mac, 6);
     put32(f + off + 14, 0xC0A80402u);
     put32(f + off + 24, AP_IP);
-    r = wifi_ip_rx_frame(&wip, f, off + 28u, 1000, tx, &tx_len);
+    r = wifi_ip_rx_frame(&wip, f, off + 28u, 1000, tx, sizeof tx, &tx_len);
     check(r == 1 && tx_len == 32u + 28u, "ARP request for the AP: a reply of 60 bytes");
     check(tx[0] == 0x08 && tx[1] == 0x02, "ARP reply: data, FromDS (not ToDS)");
     check(memcmp(tx + 4, cl_mac, 6) == 0 && memcmp(tx + 10, ap_mac, 6) == 0 && memcmp(tx + 16, ap_mac, 6) == 0,
@@ -105,7 +106,7 @@ int main(void)
     wip.protect = 1;
     off = to_ds(f, 0x0806, 1);                                       /* the same request in a QoS data frame */
     put16(f + off + 6, 1); memcpy(f + off + 8, cl_mac, 6); put32(f + off + 14, 0xC0A80402u); put32(f + off + 24, AP_IP);
-    r = wifi_ip_rx_frame(&wip, f, off + 28u, 1000, tx, &tx_len);
+    r = wifi_ip_rx_frame(&wip, f, off + 28u, 1000, tx, sizeof tx, &tx_len);
     check(r == 1 && tx[1] == (0x02 | 0x40), "a QoS request is answered too; the Protected bit once keys are in");
     wip.protect = 0;
 
@@ -128,10 +129,10 @@ int main(void)
         memcpy(f + off + 28, m, 300);
         put16(f + off + 10, ip_chksum(f + off, 20));
         wifi_ap_dhcp_init(&dhcp, srv);
-        r = wifi_ip_rx_frame(&wip, f, off + 28u + 300u, 1000, tx, &tx_len);
+        r = wifi_ip_rx_frame(&wip, f, off + 28u + 300u, 1000, tx, sizeof tx, &tx_len);
         check(r == 0 && srv_calls == 0, "DHCP request with no server hook: nothing sent");
         wip.udp_srv = test_srv;
-        r = wifi_ip_rx_frame(&wip, f, off + 28u + 300u, 1000, tx, &tx_len);
+        r = wifi_ip_rx_frame(&wip, f, off + 28u + 300u, 1000, tx, sizeof tx, &tx_len);
         check(r == 1 && srv_calls == 1, "DHCP Discover: the server is asked, a reply is built");
         check(tx_len == 32u + 20u + 8u + WIFI_AP_DHCP_MSG_MAX, "DHCP Offer: 360 bytes in all");
         check(tx[1] == 0x02 && memcmp(tx + 4, cl_mac, 6) == 0, "DHCP Offer: FromDS, to the client's own MAC");
@@ -144,17 +145,17 @@ int main(void)
 
     /* 4. Link's multicast goes to the group address; an unknown unicast has nowhere to go; a learned one does */
     wip.protect = 1;
-    n = wifi_ip_send_udp(&wip, 20808u, 0xE04C4E4Bu, 20808u, (const uint8_t *)"ABCD", 4, tx);
+    n = wifi_ip_send_udp(&wip, 20808u, 0xE04C4E4Bu, 20808u, (const uint8_t *)"ABCD", 4, tx, sizeof tx);
     check(n == 32u + 20u + 8u + 4u, "multicast datagram: 64 bytes");
     check(tx[1] == (0x02 | 0x40), "multicast: FromDS, Protected");
     check(tx[4] == 0x01 && tx[5] == 0x00 && tx[6] == 0x5E && tx[7] == 0x4C && tx[8] == 0x4E && tx[9] == 0x4B,
           "multicast: RA = 01:00:5E:4C:4E:4B");
     check(memcmp(tx + 10, ap_mac, 6) == 0 && memcmp(tx + 16, ap_mac, 6) == 0, "multicast: TA and SA = us");
-    check(wifi_ip_send_udp(&wip, 20808u, 0xC0A80409u, 1234, (const uint8_t *)"x", 1, tx) == 0, "AP: an address nobody has is not sent to (no router)");
+    check(wifi_ip_send_udp(&wip, 20808u, 0xC0A80409u, 1234, (const uint8_t *)"x", 1, tx, sizeof tx) == 0, "AP: an address nobody has is not sent to (no router)");
     wifi_ip_arp_learn(&wip, 0xC0A80409u, cl_mac);
-    n = wifi_ip_send_udp(&wip, 20808u, 0xC0A80409u, 1234, (const uint8_t *)"x", 1, tx);
+    n = wifi_ip_send_udp(&wip, 20808u, 0xC0A80409u, 1234, (const uint8_t *)"x", 1, tx, sizeof tx);
     check(n == 32u + 20u + 8u + 1u && memcmp(tx + 4, cl_mac, 6) == 0, "a learned address: sent to its station");
-    check(wifi_ip_reply_udp(&wip, cl_mac, 0xFFFFFFFFu, 67, 68, (const uint8_t *)"zz", 2, tx) == 32u + 20u + 8u + 2u, "reply_udp: any ports");
+    check(wifi_ip_reply_udp(&wip, cl_mac, 0xFFFFFFFFu, 67, 68, (const uint8_t *)"zz", 2, tx, sizeof tx) == 32u + 20u + 8u + 2u, "reply_udp: any ports");
 
     /* 5. the station's behaviour is unchanged: ToDS, the router as a fallback */
     {
@@ -162,7 +163,7 @@ int main(void)
         uint8_t bssid[6] = {0x06, 0x01, 0x02, 0x03, 0x04, 0x05};
         wifi_ip_init(&st, cl_mac, bssid, test_rand);
         st.ip = 0xC0A80164u;
-        n = wifi_ip_send_udp(&st, 20808u, 0xC0A80101u, 5, (const uint8_t *)"s", 1, tx);
+        n = wifi_ip_send_udp(&st, 20808u, 0xC0A80101u, 5, (const uint8_t *)"s", 1, tx, sizeof tx);
         check(n == 32u + 20u + 8u + 1u && tx[1] == 0x01 && memcmp(tx + 4, bssid, 6) == 0 && memcmp(tx + 16, bssid, 6) == 0,
               "station: ToDS to the BSSID, an unknown address goes to the BSSID as before");
     }
@@ -211,7 +212,7 @@ int main(void)
         put16(ic + 2, ip_chksum(ic, 40));
         put16(ip + 10, ip_chksum(ip, 20));
         check(apip_filter(req, o2 + 20u + 40u) == 1, "the early filter keeps a ping to our address");
-        r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, &tx_len);
+        r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, sizeof tx, &tx_len);
         check(r == 1 && tx_len == 32u + 20u + 40u, "ping: an echo reply of the same size");
         check(tx[1] == 0x02 && memcmp(tx + 4, cl_mac, 6) == 0, "ping: FromDS to the sender");
         check(tx[32 + 9] == 1 && memcmp(tx + 32 + 12, (uint8_t[]){192, 168, 4, 1}, 4) == 0 && memcmp(tx + 32 + 16, (uint8_t[]){192, 168, 4, 2}, 4) == 0,
@@ -220,11 +221,11 @@ int main(void)
         check(tx[32 + 20] == 0 && memcmp(tx + 32 + 24, ic + 4, 4) == 0 && memcmp(tx + 32 + 28, ic + 8, 32) == 0, "ping: type 0, the id, the sequence and the data echoed");
         put32(ip + 16, 0xC0A80409u);
         check(apip_filter(req, o2 + 20u + 40u) == 0, "a ping to someone else is dropped by the filter");
-        r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, &tx_len);
+        r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, sizeof tx, &tx_len);
         check(r == 0, "a ping to someone else is not answered");
         put32(ip + 16, AP_IP);
         wip.ap = 0;
-        r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, &tx_len);
+        r = wifi_ip_rx_frame(&wip, req, o2 + 20u + 40u, 1000, tx, sizeof tx, &tx_len);
         check(r == 1 && tx[32 + 20] == 0, "the station now answers a valid ping");
         wip.ap = 1;
     }

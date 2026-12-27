@@ -119,7 +119,7 @@ static uint32_t computer_to_local(uint32_t n, uint32_t *out_len)
         return 0;
     if (!wifi_ip_early_filter(&wip, f, fl))
         return 0;
-    if (wifi_ip_rx_frame(&wip, f, fl, 0, tx, &tl) != 1 || !tl)
+    if (wifi_ip_rx_frame(&wip, f, fl, 0, tx, sizeof tx, &tl) != 1 || !tl)
         return 0;
     return un_from_local(&hub, tx, tl, out, sizeof out, out_len);
 }
@@ -188,19 +188,19 @@ static void test_local(void)
 {
     uint32_t n, w, ol;
     /* Link's multicast from the IP layer: the air and the cable, from mac_l there */
-    n = wifi_ip_send_udp(&wip, 20808, LINK_IP, 20808, (const uint8_t *)"_asdp_v\x01", 8, tx);
+    n = wifi_ip_send_udp(&wip, 20808, LINK_IP, 20808, (const uint8_t *)"_asdp_v\x01", 8, tx, sizeof tx);
     assert(n);
     w = un_from_local(&hub, tx, n, out, sizeof out, &ol);
     assert(w == (UN_AIR | UN_USB) && ol == n - 32 + 14 && !memcmp(out, LINKG, 6) && !memcmp(out + 6, hub.mac_l, 6));
     /* to the computer (learned by its ARP, test_computer): the cable only */
-    n = wifi_ip_send_udp(&wip, 20808, COMP_IP, 20808, (const uint8_t *)"pong", 4, tx);
+    n = wifi_ip_send_udp(&wip, 20808, COMP_IP, 20808, (const uint8_t *)"pong", 4, tx, sizeof tx);
     assert(n && un_from_local(&hub, tx, n, out, sizeof out, &ol) == UN_USB && !memcmp(out, MAC, 6));
     /* to a unit: the air only */
     wifi_ip_arp_learn(&wip, PEER_IP, PEER);
-    n = wifi_ip_send_udp(&wip, 20808, PEER_IP, 20808, (const uint8_t *)"pong", 4, tx);
+    n = wifi_ip_send_udp(&wip, 20808, PEER_IP, 20808, (const uint8_t *)"pong", 4, tx, sizeof tx);
     assert(n && un_from_local(&hub, tx, n, out, sizeof out, &ol) == UN_AIR && ol == 0);
     /* a group frame that does not fit the cable's buffer: the air still */
-    n = wifi_ip_send_udp(&wip, 20808, LINK_IP, 20808, (const uint8_t *)"_asdp_v\x01", 8, tx);
+    n = wifi_ip_send_udp(&wip, 20808, LINK_IP, 20808, (const uint8_t *)"_asdp_v\x01", 8, tx, sizeof tx);
     assert(un_from_local(&hub, tx, n, out, 20, &ol) == UN_AIR && ol == 0);
     printf("usbnet: the IP layer's frames (multicast both ways, the computer's the cable only, a unit's the air only): OK\n");
 }

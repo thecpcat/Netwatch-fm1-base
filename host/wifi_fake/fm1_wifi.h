@@ -11,6 +11,7 @@
 
 #define FM1_WIFI_TX_HDR 24u
 #define FM1_WIFI_RXWI 16u
+#define FM1_WIFI_FRAME_MAX 4088u
 #define FM1_WIFI_RX_MAX 4088u
 #define FM1_WIFI_DMA_TOP 0x01C20000u
 #define FM1_WIFI_ADDR_OWN 0x1008u
@@ -33,6 +34,7 @@ static void (*fm1_fake_mac_wr)(uint32_t r, uint32_t v);
 static int (*fm1_fake_tx)(const uint8_t *frame, uint32_t len, uint32_t wcid, uint32_t ack);
 static int32_t (*fm1_fake_rx)(uint32_t *buf, uint32_t max);
 static uint32_t fm1_fake_ch = 1, fm1_fake_up, fm1_fake_skey_mode;
+static uint32_t fm1_fake_words[0x7100u / 4u];
 static void wifi_sta_set_test_mac_wr(void (*fn)(uint32_t r, uint32_t v)) { fm1_fake_mac_wr = fn; }   /* (a test's) */
 static void wifi_sta_set_test_mac_rd(uint32_t (*fn)(uint32_t r)) { fm1_fake_mac_rd_fn = fn; }
 
@@ -109,12 +111,16 @@ static inline uint32_t fm1_wifi_mac_rd(uint32_t r)
         return fm1_fake_mac_rd_fn(r);
     if (r == FM1_WIFI_SKEY_MODE)
         return fm1_fake_skey_mode;
+    if (r < sizeof fm1_fake_words)
+        return fm1_fake_words[r / 4u];
     return 0;
 }
 static inline void fm1_wifi_mac_wr(uint32_t r, uint32_t v)
 {
     if (r == FM1_WIFI_SKEY_MODE)
         fm1_fake_skey_mode = v;
+    if (r < sizeof fm1_fake_words)
+        fm1_fake_words[r / 4u] = v;
     if (fm1_fake_mac_wr)
         fm1_fake_mac_wr(r, v);
 }

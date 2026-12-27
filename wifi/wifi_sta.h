@@ -100,6 +100,7 @@ void wifi_sta_derive_ptk_ext(const uint8_t pmk[32], const uint8_t spa[6], const 
                              const uint8_t snonce[32], const uint8_t anonce[32], uint8_t *ptk, uint32_t len);
 int wifi_sta_tkip_mic(const struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uint8_t mic[16]);
 int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uint8_t *out, uint32_t *out_len);
+uint32_t wifi_sta_tkip_install_hw_keys(const struct wifi_sta *sta);
 
 /* Feed a received EAPOL-Key packet. If a response packet (M2 or M4) is produced, returns 1
  * and writes length into tx_len; returns 0 if consumed with no response, -1 on error. */

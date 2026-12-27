@@ -27,7 +27,7 @@ static uint64_t wt_u64(const uint8_t *p)
 }
 static int wt_is_tkip(const struct wifi_sta *sta)
 {
-    return sta && sta->group == WN_CIPHER_TKIP &&
+    return sta && (sta->group == WN_CIPHER_TKIP || sta->group == WN_CIPHER_CCMP) &&
            (sta->pairwise == WN_CIPHER_TKIP || sta->pairwise == WN_CIPHER_CCMP);
 }
 
@@ -210,14 +210,17 @@ static int wt_install_group(const struct wifi_sta *sta)
     uint8_t group[32];
     uint32_t mode;
     int match = 0;
-    if (!wt_is_tkip(sta) || sta->gtk_id < 1u || sta->gtk_id > 3u)
+    if (!sta || sta->gtk_id < 1u || sta->gtk_id > 3u ||
+        (sta->group != WN_CIPHER_TKIP && sta->group != WN_CIPHER_CCMP))
         return 0;
     memset(group, 0, sizeof group);
     memcpy(group, sta->gtk, 16u);
-    memcpy(group + 16u, sta->gtk + 24u, 8u);
-    memcpy(group + 24u, sta->gtk + 16u, 8u);
+    if (sta->group == WN_CIPHER_TKIP) {
+        memcpy(group + 16u, sta->gtk + 24u, 8u);
+        memcpy(group + 24u, sta->gtk + 16u, 8u);
+    }
     mode = fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) & ~(0xFu << (4u * sta->gtk_id));
-    mode |= FM1_WIFI_HW_CIPHER_TKIP << (4u * sta->gtk_id);
+    mode |= (sta->group == WN_CIPHER_TKIP ? FM1_WIFI_HW_CIPHER_TKIP : FM1_WIFI_CIPHER_CCMP) << (4u * sta->gtk_id);
     fm1_wifi_key_wr32(FM1_WIFI_SKEY(sta->gtk_id), group);
     fm1_wifi_mac_wr(FM1_WIFI_SKEY_MODE, mode);
     fm1_wifi_mac_wr(FM1_WIFI_SIV(sta->gtk_id), 0x20000001u | (uint32_t)sta->gtk_id << 30u);
@@ -232,11 +235,13 @@ static int wt_install_pair(const struct wifi_sta *sta)
     uint8_t pair[32];
     memset(pair, 0, sizeof pair);
     memcpy(pair, sta->ptk.tk, 16u);
-    memcpy(pair + 16u, sta->ptk.tk + 24u, 8u);
-    memcpy(pair + 24u, sta->ptk.tk + 16u, 8u);
+    if (sta->pairwise == WN_CIPHER_TKIP) {
+        memcpy(pair + 16u, sta->ptk.tk + 24u, 8u);
+        memcpy(pair + 24u, sta->ptk.tk + 16u, 8u);
+    }
     fm1_wifi_addr_wr(FM1_WIFI_WCID_ADDR(1), sta->bssid, 0u);
     fm1_wifi_key_wr32(FM1_WIFI_PKEY(1), pair);
-    fm1_wifi_mac_wr(FM1_WIFI_WCID_ATTR(1), FM1_WIFI_HW_CIPHER_TKIP << 1 | 1u);
+    fm1_wifi_mac_wr(FM1_WIFI_WCID_ATTR(1), (sta->pairwise == WN_CIPHER_TKIP ? FM1_WIFI_HW_CIPHER_TKIP : FM1_WIFI_CIPHER_CCMP) << 1 | 1u);
     fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1), 0x20000001u);
     fm1_wifi_mac_wr(FM1_WIFI_IVEIV(1) + 4u, 0);
     int match = wt_key_equal(FM1_WIFI_PKEY(1), pair);
@@ -246,18 +251,19 @@ static int wt_install_pair(const struct wifi_sta *sta)
 
 uint32_t wifi_sta_tkip_install_hw_keys(const struct wifi_sta *sta)
 {
-    if (!wt_is_tkip(sta) || !sta->gtk_present || sta->gtk_id < 1u || sta->gtk_id > 3u)
+    uint32_t mode;
+    if (!sta || (sta->group != WN_CIPHER_TKIP && sta->group != WN_CIPHER_CCMP) ||
+        !sta->gtk_present || sta->gtk_id < 1u || sta->gtk_id > 3u)
         return 0;
-    uint32_t match = 0;
-    if (sta->pairwise == WN_CIPHER_TKIP) {
-        if (wt_install_pair(sta))
-            match |= WIFI_STA_DIAG_PAIR_BYTES;
-    } else {
-        wifi_sta_install_hw_keys(sta);
-    }
-    if (wt_install_group(sta))
-        match |= WIFI_STA_DIAG_GROUP_BYTES;
-    return match;
+    if ((sta->pairwise != WN_CIPHER_TKIP && sta->pairwise != WN_CIPHER_CCMP) || !wt_install_pair(sta))
+        return 0;
+    mode = (sta->pairwise == WN_CIPHER_TKIP ? FM1_WIFI_HW_CIPHER_TKIP : FM1_WIFI_CIPHER_CCMP) << 1u | 1u;
+    if (fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) != mode || !wt_install_group(sta))
+        return 0;
+    mode = sta->group == WN_CIPHER_TKIP ? FM1_WIFI_HW_CIPHER_TKIP : FM1_WIFI_CIPHER_CCMP;
+    if (((fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) >> (4u * sta->gtk_id)) & 0xFu) != mode)
+        return WIFI_STA_DIAG_PAIR_BYTES;
+    return WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES;
 }
 
 static uint32_t wt_reply(const struct wifi_sta *sta, const uint8_t *in, uint8_t *out, int kind)
@@ -302,7 +308,7 @@ static int wt_bad(struct wifi_sta *sta, uint32_t reason)
 void wifi_sta_clear_session_keys(const struct wifi_sta *sta)
 {
     uint32_t group;
-    if (!sta || sta->group != WN_CIPHER_TKIP) {
+    if (!sta || (sta->group != WN_CIPHER_TKIP && sta->group != WN_CIPHER_CCMP)) {
         wifi_sta_clear_hw_keys();
         return;
     }
@@ -408,7 +414,12 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
         }
         sta->tkip_m4++;
         if (!retransmitted) {
-            sta->tkip_diag |= wifi_sta_tkip_install_hw_keys(sta);
+            uint32_t installed = wifi_sta_tkip_install_hw_keys(sta);
+            sta->tkip_diag |= installed;
+            if (installed != (WIFI_STA_DIAG_PAIR_BYTES | WIFI_STA_DIAG_GROUP_BYTES)) {
+                *out_len = 0;
+                return wt_fail(sta);
+            }
             sta->tkip_diag |= WIFI_STA_DIAG_INSTALLED;
             if ((fm1_wifi_mac_rd(FM1_WIFI_WCID_ATTR(1)) &&
                  (sta->pairwise == WN_CIPHER_TKIP
@@ -447,7 +458,13 @@ int wifi_sta_tkip_rx(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, uin
     if (!*out_len)
         return -1;
     sta->tkip_group_tx++;
-    if (!retransmitted)
-        wt_install_group(sta);
+    if (!retransmitted) {
+        uint32_t mode = sta->group == WN_CIPHER_TKIP ? FM1_WIFI_HW_CIPHER_TKIP : FM1_WIFI_CIPHER_CCMP;
+        if (!wt_install_group(sta) ||
+            ((fm1_wifi_mac_rd(FM1_WIFI_SKEY_MODE) >> (4u * sta->gtk_id)) & 0xFu) != mode) {
+            *out_len = 0;
+            return wt_fail(sta);
+        }
+    }
     return 1;
 }

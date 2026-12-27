@@ -53,7 +53,7 @@ static int cli_lk_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, 
     (void)ctx;
     if (cli.st != CLI_IP || !cli.ip.ip)
         return -1;
-    len = wifi_ip_send_udp(&cli.ip, LK_MCAST_PORT, ip, port, p, n, cli.txb);
+    len = wifi_ip_send_udp(&cli.ip, LK_MCAST_PORT, ip, port, p, n, cli.txb, sizeof cli.txb);
     cli_queue(cli.txb, len);
     return len ? 0 : -1;
 }
@@ -107,7 +107,7 @@ static void cli_hear(const uint8_t *f, uint32_t len)
         return;
     }
     if (cli.st == CLI_IP) {
-        if ((f[0] & 0x0Cu) == 0x08u && wifi_ip_rx_frame(&cli.ip, f, len, own_us(), cli.txb, &n) == 1 && n)
+        if ((f[0] & 0x0Cu) == 0x08u && wifi_ip_rx_frame(&cli.ip, f, len, own_us(), cli.txb, sizeof cli.txb, &n) == 1 && n)
             cli_queue(cli.txb, n);
         return;
     }
@@ -149,10 +149,10 @@ static void cli_tick(void)                        /* every simulated millisecond
         wifi_ip_join(&cli.ip, LK_MCAST_IP);
 #endif
         cli_to(CLI_IP);
-        cli_queue(cli.txb, wifi_ip_dhcp_start(&cli.ip, cli.txb));
+        cli_queue(cli.txb, wifi_ip_dhcp_start(&cli.ip, cli.txb, sizeof cli.txb));
         cli.ip.dhcp_t0 = own_us();
     } else if (cli.st == CLI_IP) {
-        n = wifi_ip_poll(&cli.ip, own_us(), cli.txb);
+        n = wifi_ip_poll(&cli.ip, own_us(), cli.txb, sizeof cli.txb);
         if (n)
             cli_queue(cli.txb, n);
 #if FM1B_LINK

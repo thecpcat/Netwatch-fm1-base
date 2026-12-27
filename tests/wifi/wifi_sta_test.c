@@ -965,7 +965,7 @@ static void t_ip_arp_and_dhcp(void)
     wifi_ip_join(&wip, 0xE04C4E4Bu);                /* (the group: its membership report once bound) */
 
     /* --- DHCP Flow --- */
-    tx_len = wifi_ip_dhcp_start(&wip, tx_buf);
+    tx_len = wifi_ip_dhcp_start(&wip, tx_buf, sizeof tx_buf);
     checks++;
     if (tx_len < 32 + 20 + 8 + 240 || wip.dhcp_state != WIFI_IP_DHCP_DISCOVERING) {
         fails++;
@@ -986,7 +986,7 @@ static void t_ip_arp_and_dhcp(void)
         int64_t t = 0;
         int i;
         wifi_ip_init(&w2, sta_mac, ap_bssid, test_rand);
-        wifi_ip_dhcp_start(&w2, tx_buf);
+        wifi_ip_dhcp_start(&w2, tx_buf, sizeof tx_buf);
         w2.dhcp_t0 = 0;
         for (i = 0; i <= 5; i++) {
             checks++;
@@ -995,7 +995,7 @@ static void t_ip_arp_and_dhcp(void)
                 printf("FAIL DHCP broadcast flag at try %d\n", i);
             }
             t += 2000000;
-            wifi_ip_poll(&w2, t, tx_buf);
+            wifi_ip_poll(&w2, t, tx_buf, sizeof tx_buf);
         }
     }
 
@@ -1025,7 +1025,7 @@ static void t_ip_arp_and_dhcp(void)
     dhcp[243] = 54; dhcp[244] = 4; write_u32_be(dhcp + 245, 0xC0A80101u); /* Option 54 (Server ID) */
     dhcp[249] = 255;                                /* End */
 
-    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 250, 1000000, tx_buf, &tx_len);
+    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 250, 1000000, tx_buf, sizeof tx_buf, &tx_len);
     checks++;
     if (res != 1 || wip.dhcp_state != WIFI_IP_DHCP_REQUESTING || wip.dhcp_offered_ip != 0xC0A80196u) {
         fails++;
@@ -1042,7 +1042,7 @@ static void t_ip_arp_and_dhcp(void)
     write_u16_be(frame_in + 32 + 10, 0);
     write_u16_be(frame_in + 32 + 10, ip_chksum(frame_in + 32, 20));
 
-    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 256, 1000000, tx_buf, &tx_len);
+    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 256, 1000000, tx_buf, sizeof tx_buf, &tx_len);
     checks++;
     if (res != 1 || wip.dhcp_state != WIFI_IP_DHCP_BOUND || wip.ip != 0xC0A80196u || wip.gw != 0xC0A80101u) {
         fails++;
@@ -1082,7 +1082,7 @@ static void t_ip_arp_and_dhcp(void)
     memset(arp + 18, 0, 6);                         /* Target MAC: 0 */
     write_u32_be(arp + 24, 0xC0A80196u);            /* Target IP: 192.168.1.150 (Our IP) */
 
-    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 28, 1000000, tx_buf, &tx_len);
+    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 28, 1000000, tx_buf, sizeof tx_buf, &tx_len);
     checks++;
     if (res != 1 || tx_len != 32 + 28) {
         fails++;
@@ -1132,7 +1132,7 @@ static void t_ip_link_udp(void)
 
     /* 1. Test sending a datagram to the group (Link's discovery) */
     uint8_t link_payload[64] = "LINK_DISCOVERY_PAYLOAD_TEST";
-    tx_len = wifi_ip_send_udp(&wip, 20808u, 0xE04C4E4Bu, 20808u, link_payload, 28, tx_buf);
+    tx_len = wifi_ip_send_udp(&wip, 20808u, 0xE04C4E4Bu, 20808u, link_payload, 28, tx_buf, sizeof tx_buf);
     checks++;
     if (tx_len != 32 + 20 + 8 + 28) {
         fails++;
@@ -1163,7 +1163,7 @@ static void t_ip_link_udp(void)
     write_u16_be(frame_in + 32 + 24, 8 + 28);       /* UDP Len */
     memcpy(frame_in + 32 + 28, link_payload, 28);
 
-    int res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 28, 1000000, tx_buf, &tx_len);
+    int res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 28, 1000000, tx_buf, sizeof tx_buf, &tx_len);
     checks++;
     if (res != 0 || udp_n != 1u || udp_src != 0xC0A80132u || udp_sport != 20809u || udp_dport != 20808u || udp_len != 28u) {
         fails++;
@@ -1171,7 +1171,7 @@ static void t_ip_link_udp(void)
     }
     /* 3. A datagram longer than its frame: dropped, not handed over */
     write_u16_be(frame_in + 32 + 24, 8 + 200);
-    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 28, 1000000, tx_buf, &tx_len);
+    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 28, 1000000, tx_buf, sizeof tx_buf, &tx_len);
     checks++;
     if (res != -1 || udp_n != 1u) {
         fails++;
@@ -1180,7 +1180,7 @@ static void t_ip_link_udp(void)
     /* 4. Unbound: not handed over */
     write_u16_be(frame_in + 32 + 24, 8 + 28);
     wifi_ip_unbind(&wip, 20808u);
-    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 28, 1000000, tx_buf, &tx_len);
+    res = wifi_ip_rx_frame(&wip, frame_in, 32 + 20 + 8 + 28, 1000000, tx_buf, sizeof tx_buf, &tx_len);
     checks++;
     if (udp_n != 1u) {
         fails++;
@@ -1201,10 +1201,10 @@ static void t_ip_dhcp_never_gives_up(void)
     int discovers = 0, rounds = 0;
 
     wifi_ip_init(&wip, sta_mac, ap_bssid, test_rand);
-    wifi_ip_dhcp_start(&wip, tx_buf);
+    wifi_ip_dhcp_start(&wip, tx_buf, sizeof tx_buf);
     wip.dhcp_t0 = 0;
     for (t = 0; t <= 20000000 && failed_at < 0; t += 100000) {
-        if (wifi_ip_poll(&wip, t, tx_buf))
+        if (wifi_ip_poll(&wip, t, tx_buf, sizeof tx_buf))
             discovers++;
         if (wip.dhcp_state == WIFI_IP_DHCP_FAILED)
             failed_at = t;
@@ -1216,19 +1216,19 @@ static void t_ip_dhcp_never_gives_up(void)
         return;
     }
     checks++;
-    if (wifi_ip_poll(&wip, failed_at + WIFI_IP_DHCP_REST_US - 100000, tx_buf) != 0 || wip.dhcp_state != WIFI_IP_DHCP_FAILED) {
+    if (wifi_ip_poll(&wip, failed_at + WIFI_IP_DHCP_REST_US - 100000, tx_buf, sizeof tx_buf) != 0 || wip.dhcp_state != WIFI_IP_DHCP_FAILED) {
         fails++;
         printf("FAIL DHCP: asked again before its rest\n");
     }
     checks++;
-    if (wifi_ip_poll(&wip, failed_at + WIFI_IP_DHCP_REST_US, tx_buf) < 32u + 20u + 8u + 240u
+    if (wifi_ip_poll(&wip, failed_at + WIFI_IP_DHCP_REST_US, tx_buf, sizeof tx_buf) < 32u + 20u + 8u + 240u
         || wip.dhcp_state != WIFI_IP_DHCP_DISCOVERING || wip.dhcp_retries != 0 || wip.ip != 0) {
         fails++;
         printf("FAIL DHCP: no new Discover after the rest (state=%d)\n", wip.dhcp_state);
     }
     for (t = failed_at + WIFI_IP_DHCP_REST_US; t <= failed_at + 600000000; t += 100000) {   /* ten minutes without a router */
         enum wifi_ip_dhcp_state was = wip.dhcp_state;
-        wifi_ip_poll(&wip, t, tx_buf);
+        wifi_ip_poll(&wip, t, tx_buf, sizeof tx_buf);
         if (was == WIFI_IP_DHCP_FAILED && wip.dhcp_state == WIFI_IP_DHCP_DISCOVERING)
             rounds++;
     }

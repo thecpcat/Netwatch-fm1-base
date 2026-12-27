@@ -318,12 +318,16 @@ static int get_dst_mac(const struct wifi_ip *wip, uint32_t dst_ip, uint8_t dst_m
     return 1;
 }
 
-static uint32_t build_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf)
+static uint32_t build_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                          const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf, uint32_t tx_cap)
 {
     uint32_t off;
     uint8_t *ip_hdr, *udp_hdr;
     uint16_t ip_len, udp_len;
 
+    if (!wip || !dst_mac || !tx_buf || (!payload && payload_len) || payload_len > 512u ||
+        tx_cap < 60u || payload_len > tx_cap - 60u)
+        return 0;
     off = build_80211_data_hdr(wip, dst_mac, 0x0800u, tx_buf);
 
     ip_hdr = tx_buf + off;
@@ -353,7 +357,8 @@ static uint32_t build_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_
     return off + 20u + 8u + payload_len;
 }
 
-uint32_t wifi_ip_send_udp(struct wifi_ip *wip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port, const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf)
+uint32_t wifi_ip_send_udp(struct wifi_ip *wip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port,
+                          const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf, uint32_t tx_cap)
 {
     uint8_t dst_mac[6];
 
@@ -361,23 +366,24 @@ uint32_t wifi_ip_send_udp(struct wifi_ip *wip, uint16_t src_port, uint32_t dst_i
         return 0;
     if (!get_dst_mac(wip, dst_ip, dst_mac))
         return 0;
-    return build_udp(wip, dst_mac, dst_ip, src_port, dst_port, payload, payload_len, tx_buf);
+    return build_udp(wip, dst_mac, dst_ip, src_port, dst_port, payload, payload_len, tx_buf, tx_cap);
 }
 
-uint32_t wifi_ip_reply_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf)
+uint32_t wifi_ip_reply_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                           const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf, uint32_t tx_cap)
 {
     if (!wip || !dst_mac || !tx_buf)
         return 0;
-    return build_udp(wip, dst_mac, dst_ip, src_port, dst_port, payload, payload_len, tx_buf);
+    return build_udp(wip, dst_mac, dst_ip, src_port, dst_port, payload, payload_len, tx_buf, tx_cap);
 }
 
-uint32_t wifi_ip_igmp_join(struct wifi_ip *wip, uint32_t group_ip, uint8_t *tx_buf)
+uint32_t wifi_ip_igmp_join(struct wifi_ip *wip, uint32_t group_ip, uint8_t *tx_buf, uint32_t tx_cap)
 {
     uint8_t dst_mac[6];
     uint32_t off;
     uint8_t *ip_hdr, *igmp;
 
-    if (!wip || !tx_buf)
+    if (!wip || !tx_buf || tx_cap < 60u)
         return 0;
 
     get_dst_mac(wip, group_ip, dst_mac);
@@ -406,14 +412,19 @@ uint32_t wifi_ip_igmp_join(struct wifi_ip *wip, uint32_t group_ip, uint8_t *tx_b
     return off + 20u + 8u;
 }
 
-static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t req_ip, uint32_t srv_ip, uint8_t *tx_buf)
+static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t req_ip, uint32_t srv_ip,
+                               uint8_t *tx_buf, uint32_t tx_cap)
 {
     uint8_t bcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    uint32_t off = build_80211_data_hdr(wip, bcast_mac, 0x0800u, tx_buf);
-    uint8_t *ip_hdr = tx_buf + off;
-    uint8_t *udp_hdr = ip_hdr + 20;
-    uint8_t *dhcp = udp_hdr + 8;
-    uint32_t opt_len = 0;
+    uint32_t off, opt_len = 0;
+    uint8_t *ip_hdr, *udp_hdr, *dhcp;
+
+    if (!wip || !tx_buf || tx_cap < WIFI_IP_DHCP_TX_LEN)
+        return 0;
+    off = build_80211_data_hdr(wip, bcast_mac, 0x0800u, tx_buf);
+    ip_hdr = tx_buf + off;
+    udp_hdr = ip_hdr + 20;
+    dhcp = udp_hdr + 8;
 
     memset(ip_hdr, 0, 20);
     ip_hdr[0] = 0x45;
@@ -426,7 +437,7 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     wip_write_u16_be(udp_hdr + 2, WIFI_IP_DHCP_PORT_SERVER); /* 67 */
     wip_write_u16_be(udp_hdr + 6, 0u);
 
-    memset(dhcp, 0, 236 + 64);
+    memset(dhcp, 0, 256u);
     dhcp[0] = 0x01;                                 /* Boot Request */
     dhcp[1] = 0x01;                                 /* Ethernet */
     dhcp[2] = 0x06;                                 /* HLen 6 */
@@ -478,9 +489,9 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     return off + 20u + 8u + opt_len;
 }
 
-uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf)
+uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf, uint32_t tx_cap)
 {
-    if (!wip || !tx_buf)
+    if (!wip || !tx_buf || tx_cap < WIFI_IP_DHCP_TX_LEN)
         return 0;
     if (wip->rand)
         wip->rand((uint8_t *)&wip->dhcp_xid, 4);
@@ -490,15 +501,18 @@ uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf)
     wip->dhcp_state = WIFI_IP_DHCP_DISCOVERING;
     wip->dhcp_retries = 0;
     wip->ip = 0;
-    return build_dhcp_msg(wip, 1, 0, 0, tx_buf);
+    return build_dhcp_msg(wip, 1, 0, 0, tx_buf, tx_cap);
 }
 
-static uint32_t build_arp_reply(struct wifi_ip *wip, const uint8_t *arp_req, uint8_t *tx_buf)
+static uint32_t build_arp_reply(struct wifi_ip *wip, const uint8_t *arp_req, uint8_t *tx_buf, uint32_t tx_cap)
 {
     uint8_t target_mac[6];
     uint32_t target_ip;
     uint32_t off;
     uint8_t *arp_rep;
+
+    if (tx_cap < 60u)
+        return 0;
 
     memcpy(target_mac, arp_req + 8, 6);             /* Sender MAC in req -> Target MAC in rep */
     target_ip = wip_read_u32_be(arp_req + 14);      /* Sender IP in req -> Target IP in rep */
@@ -520,9 +534,10 @@ static uint32_t build_arp_reply(struct wifi_ip *wip, const uint8_t *arp_req, uin
 }
 
 static uint32_t build_icmp_echo_reply(struct wifi_ip *wip, const uint8_t *icmp, uint32_t n,
-                                      const uint8_t dst_mac[6], uint32_t dst_ip, uint8_t *tx_buf);
+                                      const uint8_t dst_mac[6], uint32_t dst_ip, uint8_t *tx_buf, uint32_t tx_cap);
 
-int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, int64_t now_us, uint8_t *tx_buf, uint32_t *tx_len)
+int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, int64_t now_us, uint8_t *tx_buf,
+                     uint32_t tx_cap, uint32_t *tx_len)
 {
     uint32_t hlen, eth_type;
     const uint8_t *llc;
@@ -556,8 +571,8 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
 
         /* If ARP request for our IP, reply */
         if (op == 1u && wip->ip && tip == wip->ip && tx_buf && tx_len) {
-            *tx_len = build_arp_reply(wip, arp, tx_buf);
-            return 1;
+            *tx_len = build_arp_reply(wip, arp, tx_buf, tx_cap);
+            return *tx_len ? 1 : 0;
         }
         return 0;
     }
@@ -587,7 +602,7 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
             const uint8_t *icmp = ip_hdr + ihl;
             uint32_t n = ip_tot_len - ihl;
             *tx_len = 0;
-            if (n < 8u)
+            if (n < 8u || (uint32_t)tx_cap < 52u + n)
                 return -1;
             if (icmp[0] != 8u || icmp[1] != 0u)
                 return 0;
@@ -603,7 +618,8 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 ev.now_us = now_us;
                 wip->echo_rx(&ev, wip->echo_ctx);
             }
-            *tx_len = build_icmp_echo_reply(wip, icmp, n, (frame[1] & 0x02u) ? frame + 16 : frame + 10, src_ip, tx_buf);
+            *tx_len = build_icmp_echo_reply(wip, icmp, n, (frame[1] & 0x02u) ? frame + 16 : frame + 10, src_ip,
+                                            tx_buf, tx_cap);
             return 1;
         }
 
@@ -621,7 +637,7 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
             dst_port = wip_read_u16_be(udp + 2);
             udp_len = wip_read_u16_be(udp + 4);
 
-            if (udp_len < 8u)
+            if (ip_tot_len != ihl + (uint32_t)udp_len || udp_len < 8u)
                 return -1;
             payload = udp + 8;
             payload_len = (uint32_t)udp_len - 8u;
@@ -629,7 +645,7 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
             /* MODE AP: a client's DHCP request (port 67) goes to the server */
             if (wip->ap && dst_port == WIFI_IP_DHCP_PORT_SERVER) {
                 if (wip->udp_srv && tx_buf && tx_len) {
-                    *tx_len = wip->udp_srv(wip, frame + 10, payload, payload_len, tx_buf);
+                    *tx_len = wip->udp_srv(wip, frame + 10, payload, payload_len, tx_buf, tx_cap);
                     return *tx_len ? 1 : 0;
                 }
                 return 0;
@@ -673,13 +689,15 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 }
 
                 if (wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING && msg_type == 2) { /* Offer */
+                    if (!tx_buf || !tx_len || tx_cap < WIFI_IP_DHCP_TX_LEN)
+                        return 0;
                     wip->dhcp_t0 = now_us;
                     wip->dhcp_offered_ip = yiaddr;
                     wip->dhcp_server_ip = server_id;
                     wip->dhcp_state = WIFI_IP_DHCP_REQUESTING;
                     if (tx_buf && tx_len) {
-                        *tx_len = build_dhcp_msg(wip, 3, yiaddr, server_id, tx_buf);
-                        return 1;
+                        *tx_len = build_dhcp_msg(wip, 3, yiaddr, server_id, tx_buf, tx_cap);
+                        return *tx_len ? 1 : 0;
                     }
                     return 0;
                 }
@@ -697,14 +715,16 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
 
                     /* the group's membership report */
                     if (wip->group && tx_buf && tx_len) {
-                        *tx_len = wifi_ip_igmp_join(wip, wip->group, tx_buf);
-                        return 1;
+                        *tx_len = wifi_ip_igmp_join(wip, wip->group, tx_buf, tx_cap);
+                        return *tx_len ? 1 : 0;
                     }
                     return 0;
                 }
                 return 0;
             }
 
+            if (tx_len)
+                *tx_len = 0;
             /* a bound port's datagram */
             if (wip->udp_rx && wifi_ip_bound(wip, dst_port)) {
                 uint32_t dst_ip = wip_read_u32_be(ip_hdr + 16);
@@ -720,10 +740,15 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
 }
 
 static uint32_t build_icmp_echo_reply(struct wifi_ip *wip, const uint8_t *icmp, uint32_t n,
-                                      const uint8_t dst_mac[6], uint32_t dst_ip, uint8_t *tx_buf)
+                                      const uint8_t dst_mac[6], uint32_t dst_ip, uint8_t *tx_buf, uint32_t tx_cap)
 {
-    uint32_t off = build_80211_data_hdr(wip, dst_mac, 0x0800u, tx_buf);
-    uint8_t *o = tx_buf + off;
+    uint32_t off;
+    uint8_t *o;
+
+    if ((uint32_t)tx_cap < 52u + n)
+        return 0;
+    off = build_80211_data_hdr(wip, dst_mac, 0x0800u, tx_buf);
+    o = tx_buf + off;
     memset(o, 0, 20);
     o[0] = 0x45;
     wip_write_u16_be(o + 2, (uint16_t)(20u + n));
@@ -742,12 +767,14 @@ static uint32_t build_icmp_echo_reply(struct wifi_ip *wip, const uint8_t *icmp, 
     return off + 20u + n;
 }
 
-uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf)
+uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint32_t tx_cap)
 {
     if (!wip || !tx_buf)
         return 0;
     if (wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING || wip->dhcp_state == WIFI_IP_DHCP_REQUESTING) {
         if (now_us - wip->dhcp_t0 < 2000000)            /* (an answer is awaited 2 s, then the Discover again) */
+            return 0;
+        if (tx_cap < WIFI_IP_DHCP_TX_LEN)
             return 0;
         wip->dhcp_t0 = now_us;
         if (++wip->dhcp_retries > 5u) {
@@ -755,17 +782,21 @@ uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf)
             return 0;
         }
         wip->dhcp_state = WIFI_IP_DHCP_DISCOVERING;
-        return build_dhcp_msg(wip, 1, 0, 0, tx_buf);
+        return build_dhcp_msg(wip, 1, 0, 0, tx_buf, tx_cap);
     }
     if (wip->dhcp_state == WIFI_IP_DHCP_FAILED) {     /* (a round without an answer: a rest, then a new one, while joined) */
         if (now_us - wip->dhcp_t0 < WIFI_IP_DHCP_REST_US)
             return 0;
+        if (tx_cap < WIFI_IP_DHCP_TX_LEN)
+            return 0;
         wip->dhcp_t0 = now_us;
-        return wifi_ip_dhcp_start(wip, tx_buf);
+        return wifi_ip_dhcp_start(wip, tx_buf, tx_cap);
     }
     if (wip->dhcp_state == WIFI_IP_DHCP_BOUND && wip->group && !wip->ap && now_us >= wip->igmp_t) {
+        if (tx_cap < 60u)
+            return 0;
         wip->igmp_t = now_us + 30000000;                /* (a switch that snoops forgets a group nobody reports) */
-        return wifi_ip_igmp_join(wip, wip->group, tx_buf);
+        return wifi_ip_igmp_join(wip, wip->group, tx_buf, tx_cap);
     }
     return 0;
 }

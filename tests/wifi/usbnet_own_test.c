@@ -341,7 +341,7 @@ static void fake_join(void)                       /* the station "joined": the r
     memcpy(wl.sta.bssid, BSS, 6);
     wc.ap.ch = 6;
     wifi_ip_init(&wl.ip, wl.sta.mac, wl.sta.bssid, own_rand);
-    own_ip_attach();
+    own_ip_attach(0);
     wl.ip.ip = RT_IP, wl.ip.netmask = 0xFFFFFF00u, wl.ip.gw = 0xC0A80101u;
     wl.ip.dhcp_state = WIFI_IP_DHCP_BOUND;
     wifi_ip_join(&wl.ip, own_group);
@@ -433,7 +433,7 @@ static void sta_arp_tests(void)
     check(i < af_n && afq[i].w == 1u && !memcmp(afq[i].d + 16, PRMAC, 6) &&
           (afq[i].d[1] & 0x40u), "a Protected unicast Echo Request: a matching Protected reply");
     heard_n = sta_arp(RT_IP);
-    (void)wifi_ip_rx_frame(&wl.ip, heard, 59, own_us(), air_last, &mark);
+    (void)wifi_ip_rx_frame(&wl.ip, heard, 59, own_us(), air_last, sizeof air_last, &mark);
     check(plat_wifi_arp_diag(&d) && d.parsed == 2u && d.target == 2u && d.built == 2u,
           "a truncated ARP produces no built reply");
 }

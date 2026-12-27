@@ -235,6 +235,8 @@ int wifi_sta_rx_eapol(struct wifi_sta *sta, const uint8_t *pkt, uint32_t len, ui
 
     len = 4u + body_len;                            /* (the EAPOL frame itself: any padding after it is not MIC'd) */
     key_info = ((uint16_t)pkt[5] << 8) | pkt[6];
+    if (sta->ap_rsn_len && (sta->pairwise == 2u || sta->pairwise == 4u))
+        return wifi_sta_tkip_rx(sta, pkt, len, tx_buf, tx_len);
     replay = read_u64_be(pkt + 9);
     key_data_len = ((uint16_t)pkt[97] << 8) | pkt[98];
     if (99u + key_data_len > len)                   /* (key data past the frame: refused) */

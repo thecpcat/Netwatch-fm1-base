@@ -39,6 +39,7 @@ t() {   # t NAME SOURCE [FLAGS...]: build SOURCE with FLAGS as NAME and run it
     fi
 }
 t icmp_ip icmp_ip_test.c wifi/wifi_ip.c
+t udp_ip udp_ip_test.c wifi/wifi_ip.c
 t tkip_kat tkip_kat.c                         # RC4/MD5/HMAC-MD5/Michael: published and incremental vectors
 t tkip_sta tkip_sta_test.c
 t wifi_sta wifi_sta_test.c            # WPA2: SHA-1, HMAC, PBKDF2, AES, key wrap, PTK, the 4-way, key install, the IP layer

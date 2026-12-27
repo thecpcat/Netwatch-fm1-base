@@ -191,7 +191,7 @@ static void wa_deauth(const uint8_t mac[6], uint16_t reason)
 }
 
 /* ---- DHCP: the datagram the IP layer hands over (port 67); the reply to the client's own address */
-static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf)
+static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf, uint32_t tx_cap)
 {
     uint8_t rep[WIFI_AP_DHCP_MSG_MAX];
     uint32_t rl, yi;
@@ -203,7 +203,7 @@ static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const ui
     yi = (uint32_t)rep[16] << 24 | (uint32_t)rep[17] << 16 | (uint32_t)rep[18] << 8 | rep[19];
     if (yi)
         wifi_ip_arp_learn(wip, yi, rep + 28);           /* (chaddr: where unicast to that address goes) */
-    return wifi_ip_reply_udp(wip, rep + 28, 0xFFFFFFFFu, WIFI_IP_DHCP_PORT_SERVER, WIFI_IP_DHCP_PORT_CLIENT, rep, rl, tx_buf);
+    return wifi_ip_reply_udp(wip, rep + 28, 0xFFFFFFFFu, WIFI_IP_DHCP_PORT_SERVER, WIFI_IP_DHCP_PORT_CLIENT, rep, rl, tx_buf, tx_cap);
 }
 
 /* ---- the handshake, one record per client */
@@ -346,7 +346,7 @@ static void wa_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
         const uint8_t *ip = f + hl + 8u;
         wifi_ip_arp_learn(&wl.ip, (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15], f + 10);
     }
-    if (wifi_ip_rx_frame(&wl.ip, f, len, now, txf, &tx_len) == 1 && tx_len)
+    if (wifi_ip_rx_frame(&wl.ip, f, len, now, txf, OWN_FRAME_MAX, &tx_len) == 1 && tx_len)
         wa_send(tx_len);
 }
 

@@ -1,0 +1,204 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * Copyright (C) 2026 Netwatch contributors */
+#include "wifi_ip.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static unsigned accepted;
+static uint16_t delivered_port;
+static uint32_t delivered_len;
+
+static void put16(uint8_t *p, uint32_t n)
+{
+    p[0] = (uint8_t)(n >> 8);
+    p[1] = (uint8_t)n;
+}
+
+static void put32(uint8_t *p, uint32_t n)
+{
+    p[0] = (uint8_t)(n >> 24);
+    p[1] = (uint8_t)(n >> 16);
+    p[2] = (uint8_t)(n >> 8);
+    p[3] = (uint8_t)n;
+}
+
+static uint16_t sum16(const uint8_t *p, uint32_t n)
+{
+    uint32_t sum = 0;
+    while (n >= 2u) {
+        sum += ((uint32_t)p[0] << 8) | p[1];
+        p += 2;
+        n -= 2;
+    }
+    if (n)
+        sum += (uint32_t)p[0] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xffffu) + (sum >> 16);
+    return (uint16_t)~sum;
+}
+
+static uint32_t packet(uint8_t *f, uint16_t dport, uint32_t payload)
+{
+    uint32_t i;
+    memset(f, 0, 60u);
+    f[0] = 8;
+    f[1] = 1;
+    f[24] = 0xaa;
+    f[25] = 0xaa;
+    f[26] = 3;
+    f[30] = 8;
+    f[32] = 0x45;
+    put16(f + 34, 28u + payload);
+    f[38] = 0x40;
+    f[40] = 64;
+    f[41] = 17;
+    put32(f + 44, 0x0a000002);
+    put32(f + 48, 0x0a000001);
+    put16(f + 52, 40000);
+    put16(f + 54, dport);
+    put16(f + 56, 8u + payload);
+    put16(f + 42, sum16(f + 32, 20));
+    for (i = 0; i < payload; i++)
+        f[60u + i] = (uint8_t)i;
+    return 60u + payload;
+}
+
+static void receive(void *ctx, int64_t now, uint32_t src, uint16_t sport, uint32_t dst, uint16_t port, const uint8_t *p, uint32_t n)
+{
+    (void)ctx; (void)now; (void)src; (void)sport; (void)dst; (void)p;
+    accepted++;
+    delivered_port = port;
+    delivered_len = n;
+}
+
+static uint32_t transmitted(struct wifi_ip *ip, const uint8_t *mac, const uint8_t *data, uint32_t length, uint8_t *tx, uint32_t cap)
+{
+    (void)ip; (void)mac; (void)data; (void)length; (void)tx; (void)cap;
+    return 0;
+}
+
+static void test_tx_capacity_guards(const struct wifi_ip *ip)
+{
+    static const uint32_t caps[] = {0u, 59u, 60u, 315u, 316u};
+    struct {
+        uint8_t tx[316];
+        uint32_t guard;
+    } bounded;
+    uint32_t i;
+    for (i = 0; i < sizeof caps / sizeof caps[0]; i++) {
+        struct wifi_ip w = *ip;
+        enum wifi_ip_dhcp_state state = w.dhcp_state;
+        uint16_t sequence = w.tx_seq;
+        uint32_t cap = caps[i], n;
+        memset(&bounded, 0xa5, sizeof bounded);
+        bounded.guard = 0xdecafbadu;
+        n = wifi_ip_dhcp_start(&w, bounded.tx, cap);
+        assert(n == (cap >= WIFI_IP_DHCP_TX_LEN ? 310u : 0u));
+        assert(bounded.guard == 0xdecafbadu);
+        if (cap < WIFI_IP_DHCP_TX_LEN) {
+            assert(bounded.tx[0] == 0xa5 && w.dhcp_state == state && w.tx_seq == sequence);
+        }
+        w = *ip;
+        n = wifi_ip_igmp_join(&w, 0xe04c4e4bu, bounded.tx, cap);
+        assert(n == (cap >= 60u ? 60u : 0u));
+        assert(bounded.guard == 0xdecafbadu);
+        if (cap < 60u)
+            assert(bounded.tx[0] == 0xa5 && w.tx_seq == sequence);
+        w = *ip;
+        w.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+        w.dhcp_t0 = 0;
+        w.dhcp_retries = 0;
+        n = wifi_ip_poll(&w, 2000000, bounded.tx, cap);
+        assert(n == (cap >= WIFI_IP_DHCP_TX_LEN ? 310u : 0u));
+        assert(bounded.guard == 0xdecafbadu);
+        if (cap < WIFI_IP_DHCP_TX_LEN)
+            assert(!w.dhcp_t0 && !w.dhcp_retries && w.tx_seq == sequence);
+        w = *ip;
+        w.group = 0xe04c4e4bu;
+        w.igmp_t = 0;
+        n = wifi_ip_poll(&w, 1, bounded.tx, cap);
+        assert(n == (cap >= 60u ? 60u : 0u));
+        assert(bounded.guard == 0xdecafbadu);
+        if (cap < 60u)
+            assert(!w.igmp_t && w.tx_seq == sequence);
+    }
+}
+
+static void test_tx(struct wifi_ip *ip, const uint8_t peer[6])
+{
+    struct {
+        uint8_t tx[572];
+        uint32_t guard;
+    } bounded;
+    uint8_t p[512], tx[572], large[600], small[571], oversize[513];
+    struct wifi_ip udp_ip = *ip;
+    memset(oversize, 0xa5, sizeof oversize);
+    bounded.guard = 0xdecafbadu;
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, oversize, sizeof oversize, tx, sizeof tx) == 0);
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, p, sizeof p, 0, sizeof tx) == 0);
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, 0, 1, tx, sizeof tx) == 0);
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, p, sizeof p, bounded.tx, 571) == 0);
+    assert(bounded.guard == 0xdecafbadu);
+    assert(wifi_ip_reply_udp(&udp_ip, peer, 0x0a000002, 2055, 40000, p, sizeof p, small, sizeof small) == 0);
+    wifi_ip_bind(&udp_ip, 2055);
+    udp_ip.udp_rx = receive;
+    wifi_ip_arp_learn(&udp_ip, 0x0a000002, peer);
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, p, 511, tx, sizeof tx) == 571);
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, p, 512, tx, sizeof tx) == 572);
+    assert(wifi_ip_send_udp(&udp_ip, 2055, 0x0a000002, 40000, p, 512, tx, sizeof tx - 1) == 0);
+    assert(wifi_ip_reply_udp(&udp_ip, peer, 0x0a000002, 40000, 2055, p, 512, large, sizeof large) == 572);
+    assert(large[52] == 0x9c && large[53] == 0x40 && large[54] == 8 && large[55] == 7);
+    assert(wifi_ip_reply_udp(&udp_ip, peer, 0x0a000002, 2055, 40000, p, sizeof p, tx, sizeof tx) == 572);
+    assert(tx[52] == 8 && tx[53] == 7 && tx[54] == 0x9c && tx[55] == 0x40);
+    assert(wifi_ip_reply_udp(&udp_ip, peer, 0x0a000002, 2055, 2055, 0, 0, tx, sizeof tx) == 60);
+    memset(large, 0, sizeof large);
+    assert(wifi_ip_reply_udp(&udp_ip, peer, 0x0a000002, 2055, 40000, p, sizeof p, large, sizeof large) == 572);
+    assert(wifi_ip_reply_udp(&udp_ip, peer, 0x0a000002, 2055, 40000, p, 512, tx, sizeof tx) == 572);
+    memcpy(large, tx, sizeof tx);
+}
+
+int main(void)
+{
+    struct wifi_ip ip;
+    uint8_t f[600];
+    static const uint8_t mac[6] = {1,2,3,4,5,6};
+    static const uint8_t peer[6] = {7,8,9,10,11,12};
+    uint32_t n;
+    uint32_t i;
+    memset(&ip, 0, sizeof ip);
+    wifi_ip_init(&ip, mac, peer, NULL);
+    ip.ip = 0x0a000001;
+    ip.dhcp_state = WIFI_IP_DHCP_BOUND;
+    ip.udp_rx = receive;
+    assert(wifi_ip_bind(&ip, 2055) == 0);
+    assert(wifi_ip_bind(&ip, 400) == 0);
+    ip.udp_srv = transmitted;
+    n = packet(f, 2055, 512);
+    assert(n == sizeof f - 28);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) == 0);
+    n = packet(f, 2054, 512);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) == 0);
+    n = packet(f, 2055, 512);
+    put16(f + 54, 2999);
+    put16(f + 42, sum16(f + 32, 20));
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) == 0);
+    n = packet(f, 2055, 512);
+    put16(f + 56, 65535);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) != 0);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) != 0);
+    n = packet(f, 2055, 24);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) == 0);
+    assert(accepted == 2 && delivered_port == 2055 && delivered_len == 24);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, 0, 0, 0) == 0);
+    assert(accepted == 3 && delivered_len == 24);
+    test_tx(&ip, peer);
+    test_tx_capacity_guards(&ip);
+    for (i = 0; i < 572; i++) {
+        n = packet(f, 2055, 512);
+        assert(wifi_ip_rx_frame(&ip, f, i, 0, 0, 0, 0) != 0);
+    }
+    assert(accepted == 3);
+    printf("udp guard: %u accepted\n", accepted);
+    return 0;
+}

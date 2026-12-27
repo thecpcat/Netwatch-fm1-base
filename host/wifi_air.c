@@ -74,7 +74,7 @@ static int air_lk_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, 
     (void)ctx;
     if (!air.on)
         return -1;
-    len = wifi_ip_send_udp(&air.ip, LK_MCAST_PORT, ip, port, p, n, air.txb);
+    len = wifi_ip_send_udp(&air.ip, LK_MCAST_PORT, ip, port, p, n, air.txb, sizeof air.txb);
     air_queue(air.txb, len);
     return len ? 0 : -1;
 }
@@ -99,7 +99,8 @@ static void air_peer(int32_t mpb)                /* the peer on: a session of it
 }
 #endif
 
-static uint32_t air_dhcp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf)
+static uint32_t air_dhcp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf,
+                             uint32_t tx_cap)
 {
     uint8_t rep[WIFI_AP_DHCP_MSG_MAX];
     uint32_t rl, yi;
@@ -112,7 +113,7 @@ static uint32_t air_dhcp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const 
         wifi_ip_arp_learn(wip, yi, rep + 28);
     if (rep[242] == 5u)
         air.dhcp_acks++;
-    return wifi_ip_reply_udp(wip, rep + 28, 0xFFFFFFFFu, WIFI_IP_DHCP_PORT_SERVER, WIFI_IP_DHCP_PORT_CLIENT, rep, rl, tx_buf);
+    return wifi_ip_reply_udp(wip, rep + 28, 0xFFFFFFFFu, WIFI_IP_DHCP_PORT_SERVER, WIFI_IP_DHCP_PORT_CLIENT, rep, rl, tx_buf, tx_cap);
 }
 static void air_net(const char *name, const char *pass, uint32_t ch)   /* the access point on (name 0: off) */
 {
@@ -176,7 +177,7 @@ static int air_tx(const uint8_t *f, uint32_t len, uint32_t wcid, uint32_t ack)  
             uint32_t ip = jn_sender_ip(f, len);
             if (ip)
                 wifi_ip_arp_learn(&air.ip, ip, f + 10);
-            if (wifi_ip_early_filter(&air.ip, f, len) && wifi_ip_rx_frame(&air.ip, f, len, own_us(), air.txb, &tl) == 1)
+            if (wifi_ip_early_filter(&air.ip, f, len) && wifi_ip_rx_frame(&air.ip, f, len, own_us(), air.txb, sizeof air.txb, &tl) == 1)
                 air_queue(air.txb, tl);
         }
         return 0;
@@ -234,7 +235,7 @@ static int air_tx(const uint8_t *f, uint32_t len, uint32_t wcid, uint32_t ack)  
                 air_echo_bad++;
         }
     }
-    if (wifi_ip_rx_frame(&air.ip, f, len, own_us(), air.txb, &tl) == 1)
+    if (wifi_ip_rx_frame(&air.ip, f, len, own_us(), air.txb, sizeof air.txb, &tl) == 1)
         air_queue(air.txb, tl);
     return 0;
 }

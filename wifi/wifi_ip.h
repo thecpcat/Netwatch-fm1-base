@@ -20,10 +20,15 @@
 
 #define WIFI_IP_DHCP_PORT_SERVER 67u
 #define WIFI_IP_DHCP_PORT_CLIENT 68u
+#ifdef APP_WIFI_HOOK
+#define WIFI_IP_PORTS 5u
+#else
 #define WIFI_IP_PORTS 4u                    /* UDP ports bound at once */
+#endif
 #define WIFI_IP_IBSS 2u
 #define WIFI_IP_DHCP_REST_US 10000000   /* no address after the Discovers: this long, then they start again (never for good) */
 #define WIFI_IP_ICMP_MAX_LEN 512u
+#define WIFI_IP_DHCP_TX_LEN 316u
 
 typedef struct {
     uint32_t src_ip;
@@ -74,7 +79,8 @@ struct wifi_ip {
     uint8_t ap;                            /* 1: MODE AP: we are the access point (our data frames are FromDS, mac == bssid);
                                             * WIFI_IP_IBSS: MODE JANK: no access point, an address of our own, ad-hoc frames */
     void (*send)(uint32_t len);            /* a finished frame (at tx_buf, len bytes) out: the owner's transmit, else the station's */
-    uint32_t (*udp_srv)(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf);
+    uint32_t (*udp_srv)(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf,
+                        uint32_t tx_cap);
                                            /* AP: a datagram to UDP port 67 (the DHCP server): the reply frame's length, 0 for none */
     int64_t igmp_t;                        /* host time (us) the next membership report is due */
     void (*rand)(uint8_t *out, uint8_t n);
@@ -90,7 +96,8 @@ void wifi_ip_ibss_init(struct wifi_ip *wip, const uint8_t mac[6], const uint8_t 
 /* a station's address, learned (the DHCP server's lease, a packet's source) */
 void wifi_ip_arp_learn(struct wifi_ip *wip, uint32_t ip, const uint8_t mac[6]);
 /* one UDP datagram to a given MAC and IP, from any source port (the DHCP server's reply). Returns the frame length. */
-uint32_t wifi_ip_reply_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_t dst_ip, uint16_t src_port, uint16_t dst_port, const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf);
+uint32_t wifi_ip_reply_udp(struct wifi_ip *wip, const uint8_t dst_mac[6], uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
+                           const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf, uint32_t tx_cap);
 
 /* bind a UDP port (its datagrams to wip->udp_rx): 0, or -1 (no free slot, port 0); unbind lets it go */
 int wifi_ip_bind(struct wifi_ip *wip, uint16_t port);
@@ -101,10 +108,10 @@ int wifi_ip_bound(const struct wifi_ip *wip, uint16_t port);
 void wifi_ip_join(struct wifi_ip *wip, uint32_t group);
 
 /* Start DHCP client negotiation. Returns frame length written to tx_buf (or 0). */
-uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf);
+uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf, uint32_t tx_cap);
 
 /* Periodic timer polling (DHCP timeouts / retransmissions). Returns frame length written to tx_buf if transmit needed. */
-uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf);
+uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint32_t tx_cap);
 
 void wifi_ip_set_echo_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_ip_echo_event_t *event, void *ctx),
                                     void *ctx);
@@ -117,14 +124,16 @@ int wifi_ip_early_filter(const struct wifi_ip *wip, const uint8_t *frame, uint32
 /* Process an incoming 802.11 Data frame (LLC/SNAP encapsulated ARP, IPv4/IGMP, IPv4/UDP).
  * Delivers the datagrams of bound ports to wip->udp_rx. If a response frame (ARP reply, DHCP req, etc.) is generated,
  * writes to tx_buf and sets tx_len, returning 1; returns 0 if consumed, -1 if ignored/error. */
-int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, int64_t now_us, uint8_t *tx_buf, uint32_t *tx_len);
+int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, int64_t now_us, uint8_t *tx_buf,
+                     uint32_t tx_cap, uint32_t *tx_len);
 
 /* A UDP datagram from src_port. Encapsulates in 802.11 Data + LLC/SNAP + IPv4 + UDP.
  * Returns the total frame length written to tx_buf (0: no way to the address, an AP's unknown station). */
-uint32_t wifi_ip_send_udp(struct wifi_ip *wip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port, const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf);
+uint32_t wifi_ip_send_udp(struct wifi_ip *wip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port,
+                          const uint8_t *payload, uint32_t payload_len, uint8_t *tx_buf, uint32_t tx_cap);
 
 /* Construct an IGMPv2 Membership Report for a multicast group.
  * Returns the total frame length written to tx_buf. */
-uint32_t wifi_ip_igmp_join(struct wifi_ip *wip, uint32_t group_ip, uint8_t *tx_buf);
+uint32_t wifi_ip_igmp_join(struct wifi_ip *wip, uint32_t group_ip, uint8_t *tx_buf, uint32_t tx_cap);
 
 #endif

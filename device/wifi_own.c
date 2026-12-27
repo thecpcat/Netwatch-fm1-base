@@ -65,6 +65,7 @@ _Static_assert((int)WIFI_MODE_OFF == (int)WN_MODE_OFF && (int)WIFI_MODE_AUTO == 
 
 /* ---- the radio's two buffers: main RAM below FM1_WIFI_DMA_TOP (tools/build.py checks their addresses in the map) */
 static uint32_t wifi_txb[(FM1_WIFI_TX_HDR + 576u) / 4u];   /* every send is from the main loop and waits for the DMA */
+#define OWN_FRAME_MAX (sizeof wifi_txb - FM1_WIFI_TX_HDR)
 static uint32_t wifi_rxb[(OWN_RX_MAX + 8u) / 4u + 1u];
 
 /* ---- time: microseconds for the IP layer and Link (int64, no 64-bit division) */
@@ -383,7 +384,7 @@ static void own_link_poll(int64_t now);
 #if FM1B_WIFI_AP
 static void wa_send(uint32_t len);                /* wifi_own_ap.c: the frame out at the right key, to one client or each */
 static void wa_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now);
-static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf);
+static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const uint8_t *msg, uint32_t n, uint8_t *tx_buf, uint32_t tx_cap);
 #endif
 #define JN_WCID 8u                                /* MODE JANK's frames: a WCID that is never keyed (MODE AP's WA_PLAIN: its beacons,
                                                    * its EAPOL data frames, acknowledged by a station it has no entry for yet) */
@@ -397,7 +398,6 @@ static uint32_t wa_udp_srv(struct wifi_ip *wip, const uint8_t *src_mac, const ui
 #include "usb_ncm.h"                              /* (felucca-bsp's: the blocks' reader) */
 #define UN_Q 1536u                                /* frames waiting for the cable: each its length (2 bytes), then it */
 #define UN_F 600u                                 /* a frame of the computer's, as the IP layer reads it (Link's: 572) */
-#define OWN_FRAME_MAX (sizeof wifi_txb - FM1_WIFI_TX_HDR)
 #ifdef PLAT_HOST                                  /* (no USB device on the host: a stand-in a test drives, tests/wifi/
                                                    * usbnet_own_test.c; left alone, the computer's link never comes up) */
 #define FELUCCA_NCM_TX_MAX 1024u
@@ -538,6 +538,9 @@ static void own_udp_rx(void *ctx, int64_t now, uint32_t src_ip, uint16_t src_por
     for (i = 0; i < OWN_SOCKS; i++)
         if (own_sock[i].port == dst_port && own_sock[i].rx)
             own_sock[i].rx(own_sock[i].ctx, src_ip, src_port, p, n, now);
+#ifdef APP_WIFI_HOOK
+    app_wifi_udp(ctx, now, src_ip, src_port, dst_ip, dst_port, p, n);
+#endif
 }
 static void own_on_addr(void *ctx, uint32_t ip)
 {
@@ -548,9 +551,12 @@ static void own_on_addr(void *ctx, uint32_t ip)
     (void)ip;
 #endif
 }
-static void own_ip_attach(void)                   /* the app's ports and the group into a fresh IP layer */
+static void own_ip_attach(int collector)         /* the app's ports and the group into a fresh IP layer */
 {
     uint32_t i;
+#ifndef APP_WIFI_HOOK
+    (void)collector;
+#endif
 #if FM1B_USB_NET
     un.usb = 0;                                   /* (a service of the air's from here: un_start_usb says otherwise) */
 #endif
@@ -559,7 +565,7 @@ static void own_ip_attach(void)                   /* the app's ports and the gro
     wl.ip.udp_rx = own_udp_rx;
     wl.ip.on_addr = own_on_addr;
 #ifdef APP_WIFI_HOOK
-    app_wifi_attach(&wl.ip);
+    app_wifi_attach(&wl.ip, collector);
 #endif
     for (i = 0; i < OWN_SOCKS; i++)
         if (own_sock[i].port)
@@ -617,7 +623,7 @@ static void wl_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)   /*
         }
         return;
     }
-    r = wifi_ip_rx_frame(&wl.ip, f, len, now, txf, &tx_len);
+    r = wifi_ip_rx_frame(&wl.ip, f, len, now, txf, OWN_FRAME_MAX, &tx_len);
     if (f[hl + 6u] == 0x08u && f[hl + 7u] == 0x06u) {
         uint32_t before = wl.n_tx_err;
         if (r >= 0) {
@@ -647,7 +653,7 @@ static void wl_poll(void)                         /* once a main-loop pass */
 #if OWN_LEGS
         if (LG_ON) {                              /* the cable's leg alone (WI-FI ON, nothing joined yet): its IP layer and Link */
             now = own_us();
-            tx_len = wifi_ip_poll(&lg.ip, now, own_frame());
+            tx_len = wifi_ip_poll(&lg.ip, now, own_frame(), OWN_FRAME_MAX);
             if (tx_len)
                 lg_send(tx_len);
             own_link_poll(now);
@@ -667,12 +673,12 @@ static void wl_poll(void)                         /* once a main-loop pass */
 #endif
     own_rx(WL_JN ? jn_rx : wl_rx, WL_JN ? 24u : 6u);                            /* (a few frames a pass: the rest wait in the MAC) */
     now = own_us();
-    tx_len = wifi_ip_poll(&wl.ip, now, own_frame());
+    tx_len = wifi_ip_poll(&wl.ip, now, own_frame(), OWN_FRAME_MAX);
     if (tx_len)
         wl_send(tx_len);
 #if OWN_LEGS
     if (LG_ON) {
-        tx_len = wifi_ip_poll(&lg.ip, now, own_frame());
+        tx_len = wifi_ip_poll(&lg.ip, now, own_frame(), OWN_FRAME_MAX);
         if (tx_len)
             lg_send(tx_len);
     }
@@ -695,7 +701,7 @@ static void wl_start(void)                        /* the station is joined: DHCP
     int64_t now = own_us();
     wl.up_ms = own_ms();
     wifi_ip_init(&wl.ip, wl.sta.mac, wl.sta.bssid, own_rand);
-    own_ip_attach();
+    own_ip_attach(1);
     wifi_ip_join(&wl.ip, own_group);
     wl.dhcp_ms = own_ms();
     wl.dhcp_discover = wl.dhcp_request = 0;
@@ -706,7 +712,7 @@ static void wl_start(void)                        /* the station is joined: DHCP
     wl.lost_reason = 0;
     memset(&wl.arp, 0, sizeof wl.arp);
     wl.t_heard = own_ms();
-    wl_send(wifi_ip_dhcp_start(&wl.ip, own_frame()));
+    wl_send(wifi_ip_dhcp_start(&wl.ip, own_frame(), OWN_FRAME_MAX));
     wl.ip.dhcp_t0 = now;
     wl.on = 1;
 }
@@ -714,7 +720,7 @@ static void wl_start(void)                        /* the station is joined: DHCP
 static void wl_start_ap(const uint8_t mac[6], uint32_t ip)   /* MODE AP: the service at the access point's own address (no DHCP) */
 {
     wifi_ip_ap_init(&wl.ip, mac, ip, own_rand);
-    own_ip_attach();
+    own_ip_attach(0);
     wl.ip.udp_srv = wa_udp_srv;                   /* (the clients' DHCP requests) */
     wifi_ip_join(&wl.ip, own_group);
     wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_err = 0;
@@ -810,7 +816,7 @@ static void jn_rx(const uint8_t *f, uint32_t len, int8_t rssi, int64_t now)
     if (!wifi_ip_early_filter(&wl.ip, f, len))
         return;
     wl.n_kept++;
-    if (wifi_ip_rx_frame(&wl.ip, f, len, now, own_frame(), &tx_len) == 1 && tx_len)
+    if (wifi_ip_rx_frame(&wl.ip, f, len, now, own_frame(), OWN_FRAME_MAX, &tx_len) == 1 && tx_len)
         wl_send(tx_len);
 }
 static void jn_start(void)
@@ -822,7 +828,7 @@ static void jn_start(void)
     wifi_sta_clear_hw_keys();
     wifi_sta_set_mac_regs(mac, jnk.n.bssid, jnk.n.ch);
     wifi_ip_ibss_init(&wl.ip, mac, jnk.n.bssid, jn_addr(mac + 4), own_rand);
-    own_ip_attach();
+    own_ip_attach(0);
     wl.ip.protect = 0;                            /* (open: no keys) */
     wifi_ip_join(&wl.ip, own_group);
     wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_err = 0;
@@ -930,7 +936,7 @@ static void un_start_usb(void)                    /* the service on the cable al
     uint8_t mac[6];
     own_mac(mac);
     wifi_ip_ibss_init(&wl.ip, mac, un.hub.bssid, jn_addr(mac + 4), own_rand);   /* (the address MODE JANK would take) */
-    own_ip_attach();
+    own_ip_attach(0);
     wl.ip.protect = 0;
     wifi_ip_join(&wl.ip, own_group);
     wl.n_rx = wl.n_kept = wl.n_tx = wl.n_tx_err = 0;
@@ -960,7 +966,7 @@ static void un_datagram(void *ctx, const uint8_t *eth, uint32_t len)   /* one fr
     ip = un_eth_src_ip(eth, len);
     if (ip && ip != li->ip)
         wifi_ip_arp_learn(li, ip, un.hub.mac);   /* (the computer: where the IP layer's replies go) */
-    if (wifi_ip_early_filter(li, un.f, n) && wifi_ip_rx_frame(li, un.f, n, own_us(), own_frame(), &tl) == 1 && tl) {
+    if (wifi_ip_early_filter(li, un.f, n) && wifi_ip_rx_frame(li, un.f, n, own_us(), own_frame(), OWN_FRAME_MAX, &tl) == 1 && tl) {
 #if OWN_LEGS
         if (LG_ON) {
             lg_send(tl);
@@ -1056,7 +1062,7 @@ static void lg_rx(const uint8_t *f, uint32_t len)  /* a frame of the group's, he
         wifi_ip_arp_learn(&lg.ip, ip, f + 10);
     if (!wifi_ip_early_filter(&lg.ip, f, len))
         return;
-    if (wifi_ip_rx_frame(&lg.ip, f, len, own_us(), own_frame(), &tx_len) == 1 && tx_len)
+    if (wifi_ip_rx_frame(&lg.ip, f, len, own_us(), own_frame(), OWN_FRAME_MAX, &tx_len) == 1 && tx_len)
         lg_send(tx_len);
 }
 static int lg_wanted(void)                        /* the router leg is up with the group's air beside it; or the computer's cable while WI-FI holds wl.ip
@@ -1961,11 +1967,17 @@ int plat_net_udp_open(uint16_t port, void (*rx)(void *ctx, uint32_t src_ip, uint
     own_sock[k].port = port;
     own_sock[k].rx = rx;
     own_sock[k].ctx = ctx;
-    if (wl.on)
-        (void)wifi_ip_bind(&wl.ip, port);
+    if (wl.on && wifi_ip_bind(&wl.ip, port) != 0) {
+        memset(&own_sock[k], 0, sizeof own_sock[k]);
+        return -1;
+    }
 #if OWN_LEGS
-    if (LG_ON)
-        (void)wifi_ip_bind(&lg.ip, port);
+    if (LG_ON && wifi_ip_bind(&lg.ip, port) != 0) {
+        if (wl.on)
+            wifi_ip_unbind(&wl.ip, port);
+        memset(&own_sock[k], 0, sizeof own_sock[k]);
+        return -1;
+    }
 #endif
     return 0;
 }
@@ -1985,7 +1997,7 @@ static int own_udp_on(struct wifi_ip *w, void (*snd)(uint32_t), uint16_t src_por
     uint32_t len;
     if (!w->ip || !p || n > OWN_UDP_MAX)
         return -1;
-    len = wifi_ip_send_udp(w, src_port, ip, port, (const uint8_t *)p, n, own_frame());
+    len = wifi_ip_send_udp(w, src_port, ip, port, (const uint8_t *)p, n, own_frame(), OWN_FRAME_MAX);
     if (!len)
         return -1;
     snd(len);

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "wifi_ip.h"
+#define FM1_WIFI_FRAME_MAX 576u
 #define CHK(x) do { if (!(x)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 #define LOCAL_IP 0x0A00010Au
 #define PEER_IP 0x0A00012Au
@@ -81,26 +82,26 @@ int main(void)
     wifi_ip_set_echo_event_handler(&ip, on_echo, &events);
     n = request(f, 56, 20, 84, LOCAL_IP);
     CHK(wifi_ip_early_filter(&ip, f, n) == 1);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 1234567, tx, &out) == 1);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 1234567, tx, sizeof tx, &out) == 1);
     CHK(reply_ok(tx, out, 56) == 0);
     CHK(events == 1 && last.src_ip == PEER_IP && last.payload_len == 56 && last.sequence == 0x42 && last.now_us == 1234567);
     memcpy(old, tx + 32, 84);
     put32(f + 44, PEER_IP + 1);
     put16(f + 42, 0); put16(f + 42, sum(f + 32, 20));
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == 1);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == 1);
     CHK(events == 2 && last.src_ip == PEER_IP + 1 && last.payload_len == 56);
     CHK(memcmp(old + 12, tx + 44, 4) == 0);
     n = request(f, 17, 24, 49, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == 1 && events == 3 && last.payload_len == 17);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == 1 && events == 3 && last.payload_len == 17);
     CHK(sum(tx + 32, 20) == 0 && sum(tx + 52, 25) == 0);
     n = request(f, WIFI_IP_ICMP_MAX_LEN - 8, 20, WIFI_IP_ICMP_MAX_LEN + 20, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == 1 && out == 32 + 20 + WIFI_IP_ICMP_MAX_LEN);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == 1 && out == 32 + 20 + WIFI_IP_ICMP_MAX_LEN);
     CHK(last.payload_len == WIFI_IP_ICMP_MAX_LEN - 8);
     CHK(wifi_ip_early_filter(&ip, f, n - 1) == 1);
-    CHK(wifi_ip_rx_frame(&ip, f, n - 1, 0, tx, &out) == -1 && events == 4);
+    CHK(wifi_ip_rx_frame(&ip, f, n - 1, 0, tx, sizeof tx, &out) == -1 && events == 4);
 #define REJECT(condition, previous, expected_events) do { \
     memcpy(old, f, sizeof old); n = previous; condition; \
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == 0); \
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == 0); \
     CHK(events == expected_events); memcpy(f, old, sizeof old); \
 } while (0)
     REJECT((f[32 + 20] = 0, put16(f + 54, sum(f + 52, 8 + WIFI_IP_ICMP_MAX_LEN - 8))), n, 4U);
@@ -110,31 +111,37 @@ int main(void)
     REJECT((f[32 + 55] ^= 1), n, 4U);
     REJECT((f[32 + 35] ^= 1), n, 4U);
     REJECT((f[38] = 0, f[39] = 1), n, 4U);
-    REJECT((f[41] = 17, put16(f + 42, 0), put16(f + 42, sum(f + 32, 20))), n, 4U);
+    CHK(f[41] == 1);
+    f[41] = 17;
+    put16(f + 42, 0);
+    put16(f + 42, sum(f + 32, 20));
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == -1);
+    CHK(events == 4);
+    memcpy(f, old, sizeof old);
 #undef REJECT
     n = request(f, 56, 16, 72, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == -1 && events == 4);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == -1 && events == 4);
     n = request(f, 0, 20, 16, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == -1 && events == 4);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == -1 && events == 4);
     n = request(f, 0, 20, 24, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == -1 && events == 4);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == -1 && events == 4);
     n = request(f, 56, 64, 120, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == -1 && events == 4);
-    CHK(wifi_ip_rx_frame(&ip, 0, 0, 0, tx, &out) == -1);
-    CHK(wifi_ip_rx_frame(0, f, n, 0, tx, &out) == -1);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == -1 && events == 4);
+    CHK(wifi_ip_rx_frame(&ip, 0, 0, 0, tx, sizeof tx, &out) == -1);
+    CHK(wifi_ip_rx_frame(0, f, n, 0, tx, sizeof tx, &out) == -1);
     CHK(wifi_ip_early_filter(&ip, f, 0) == 0);
     for (i = 0; i < 64; i++) {
         n = request(f, 56, 20, 84, LOCAL_IP);
-        (void)wifi_ip_rx_frame(&ip, f, i, 0, tx, &out);
+        (void)wifi_ip_rx_frame(&ip, f, i, 0, tx, sizeof tx, &out);
     }
     CHK(events == 4);
     wifi_ip_ap_init(&ip, local_mac, LOCAL_IP, 0);
     wifi_ip_set_echo_event_handler(&ip, on_echo, &events);
     n = request(f, 0, 20, 28, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == 1 && out == 60);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == 1 && out == 60);
     CHK(events == 5 && last.payload_len == 0 && tx[1] == 0x02);
     n = request(f, 0, 20, 600, LOCAL_IP);
-    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, &out) == -1 && out == 0 && events == 5);
+    CHK(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &out) == -1 && out == 0 && events == 5);
     printf("ok icmp: STA/AP replies, IPv4/ICMP validation, payload events\n");
     return 0;
 }
