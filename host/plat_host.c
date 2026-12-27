@@ -1116,6 +1116,19 @@ void plat_wifi_on(int on)
     }
 }
 int plat_wifi_state(void) { return wf_st; }
+int plat_wifi_sta_info(struct plat_wifi_sta_info *d)
+{
+    static const uint8_t mac[6] = { 0x02, 0x00, 0x5E, 0x10, 0x20, 0x42 };
+    if (!d)
+        return 0;
+    memset(d, 0, sizeof *d);
+    memcpy(d->mac, mac, 6);
+    if (wf_st == WIFI_CONNECTED) {
+        d->pairwise = strcmp(wf_ssid, "Cafe") ? PLAT_WIFI_CIPHER_CCMP : PLAT_WIFI_CIPHER_NONE;
+        d->group = d->pairwise;
+    }
+    return 1;
+}
 const char *plat_wifi_why(void) { return ""; }
 const char *plat_wifi_ssid(void) { return wf_ssid; }
 uint32_t plat_wifi_ip(void) { return wf_st == WIFI_CONNECTED ? 0x2A01A8C0u : 0; }   /* 192.168.1.42 */

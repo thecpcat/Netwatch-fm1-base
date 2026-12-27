@@ -429,6 +429,12 @@ enum { WIFI_FAIL_NONE, WIFI_FAIL_RADIO, WIFI_FAIL_NOT_FOUND, WIFI_FAIL_AUTH, WIF
        WIFI_FAIL_KEY, WIFI_FAIL_LOST };   /* KEY: a key frame failed its check on every attempt: the password is wrong;
                                         * LOST: joined, then the AP went (nothing heard for 8 s) or sent the FM-1 away */
 int plat_wifi_step(void);
+enum { PLAT_WIFI_CIPHER_NONE = 0, PLAT_WIFI_CIPHER_TKIP = 2, PLAT_WIFI_CIPHER_CCMP = 4 };
+struct plat_wifi_sta_info {
+    uint8_t mac[6];
+    uint8_t pairwise, group;
+};
+int plat_wifi_sta_info(struct plat_wifi_sta_info *d);
 int plat_wifi_fail(void);
 uint32_t plat_wifi_fails(void);        /* failures since the start: a change is a new one */
 struct plat_wifi_assoc_diag {

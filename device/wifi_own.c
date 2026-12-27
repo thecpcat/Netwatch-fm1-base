@@ -1748,6 +1748,18 @@ int plat_wifi_state(void)
     default: return WIFI_JOINING;
     }
 }
+int plat_wifi_sta_info(struct plat_wifi_sta_info *d)
+{
+    const struct wifi_sta *sta;
+    if (!d)
+        return 0;
+    sta = wl.joined ? &wl.sta : &wc.sta;
+    memset(d, 0, sizeof *d);
+    own_mac(d->mac);
+    d->pairwise = (uint8_t)sta->pairwise;
+    d->group = (uint8_t)sta->group;
+    return 1;
+}
 int plat_wifi_assoc_diag(struct plat_wifi_assoc_diag *d)
 {
     if (!d || !wc.ap.ssid_len)
