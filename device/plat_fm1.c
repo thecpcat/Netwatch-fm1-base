@@ -60,6 +60,10 @@ uint32_t plat_buttons(void)
     for (i = 0; i < NB; i++)
         if (raw & (1u << panel.btn[i]))
             out |= 1u << i;
+#if FM1B_WIFI_REMOTE && !defined(APP_WIFI_ADMIT)    /* (APP_WIFI_ADMIT: the app lets devices in, PLAY is its alone) */
+    if (wr_play((int)(out >> B_PLAY & 1u)))         /* (a device waiting on Wi-Fi: the panel's PLAY lets it in) */
+        out &= ~(1u << B_PLAY);
+#endif
     return out | remote.btn | mirror_in_buttons();
 }
 
@@ -85,6 +89,7 @@ uint32_t plat_master(void) { return master_pos; }
 
 /* the battery: ADC ch3 (its divider), a slow average by the main loop. The stock firmware's thresholds, as X0X, melodee
  * and dxsloop use them, give 0-3 bars; there is no charger line, so a USB host means power */
+#include "batt_volts.h"                         /* its volts (plat_battery_mv) */
 static int32_t batt_raw;
 static int8_t batt_bars = -1;
 int plat_battery(void)                           /* (a level moves once the reading is 4 past its threshold) */
@@ -104,16 +109,12 @@ int plat_battery(void)                           /* (a level moves once the read
 }
 #ifdef APP_BATTERY_RAW
 int32_t plat_battery_raw(void) { return batt_raw; }
-/* the supply (plat_battery_charging): the chip's P33 power registers, read by the main loop (device/main_fm1.c, twice a second,
- * interrupts off: the P33 bus is shared). JieLi AC79 SDK include_lib/driver/cpu/wl82/asm/p33.h: LDO5V_DET_GET = P3_LDO5V_CON
- * (0xA1) bit 5, IS_CHARGE_EN = P3_CHG_CON0 (0x1A) bit 0, CHARGE_FULL_FLAG_GET = P3_CHG_READ (0x19) bit 0 */
-static int8_t supply_st = -1;
-static void plat_supply_read(void)
-{
-    uint8_t ldo = fm1_p33_read(0xA1u), con = fm1_p33_read(0x1Au), rd = fm1_p33_read(0x19u);
-    supply_st = !(ldo & 0x20u) ? 0 : (con & 1u) && !(rd & 1u) ? 2 : 1;
-}
-int plat_battery_charging(void) { return supply_st; }
+/* plat_battery_charging: -1, the chip cannot tell. Measured on an FM-1: with USB power connected the chip's 5 V detect and
+ * charger registers (P33: P3_LDO5V_CON 0xA1, P3_CHG_CON0 0x1A, P3_CHG_READ 0x19) all read 0 (a dump of the whole P33 block
+ * with and without USB power differs nowhere), the PMU's LDO5V ADC channel reads about 0, and the AC7911B's QFN48 has no LDO5V
+ * pin. The charger is a separate IC with its own LED. They used to be read here, and said "on the cell" while it charged. */
+int plat_battery_charging(void) { return -1; }
+int32_t plat_battery_mv(void) { return batt_mv(batt_raw); }
 #endif
 
 
@@ -235,29 +236,59 @@ static volatile uint8_t in_tick;
 #include "plat_lock.c"
 #ifdef APP_SYSEX
 /* (built for an app that talks SysEx, APP_SYSEX: another's image stays as it was, byte for byte) */
+#if FM1B_WIFI_REMOTE
+#include "net_sysex.c"                          /* the app's SysEx over the Wi-Fi remote (nx_on: the peer asked last) */
+#define NX_ON() nx_on()
+#else
+#define NX_ON() 0
+#endif
 int plat_sysex_send(const uint8_t *frame, uint32_t n)
 {
 #if FM1B_BLE_REMOTE
     if (br_to_link())
         return br_hook(frame, n);               /* (an answer to the remote over Bluetooth: ble_remote.h) */
 #endif
+#if FM1B_WIFI_REMOTE
+    if (NX_ON())
+        return nx_out(frame, n) | nx_flush();
+#endif
     return usb.config ? ota_wire_send(frame, n) : -1;
 }
 uint32_t plat_sysex_room(void)
 {
+    if (NX_ON())
+        return 600u;                            /* (the peer's datagrams: no ring to wait for) */
     return !usb.config || usb.suspended || sx_busy ? 0u : (SXQ - (so_w - so_r)) * 3u;   /* (3 bytes a USB-MIDI packet) */
 }
-uint32_t plat_sysex_queued(void) { return (so_w - so_r) * 3u; }
-uint32_t plat_usb_session(void) { return usb.config ? usb.resets + 1u : 0u; }   /* (usb.c counts the bus resets) */
+uint32_t plat_sysex_queued(void) { return NX_ON() ? 0u : (so_w - so_r) * 3u; }
+void plat_sysex_take(void) { sx_collect = 0; }   /* (usb.c: the frame being read is not queued; its F7 finds nothing to queue) */
+uint32_t plat_usb_session(void)                 /* (usb.c counts the bus resets; a network peer's sessions apart from them) */
+{
+#if FM1B_WIFI_REMOTE
+    if (NX_ON())
+        return 0x80000000u | nx.session;
+#endif
+    return usb.config ? usb.resets + 1u : 0u;
+}
 int plat_usb_alive(void) { return usb.config && !usb.suspended; }   /* (usb.config stays set when the cable is pulled; usb.suspended says the bus went idle) */
 /* a stream: usb.c's SysEx ring held (sx_busy: ep1_tx sends no note, ann_wire_send waits) from begin to end, a USB-MIDI
  * packet into it each 3 bytes (CIN 4: more follow; 5..7: the last, with F7) */
 static struct {
     uint8_t on, cut, k, acc[3];
+#if FM1B_WIFI_REMOTE
+    uint8_t net;                                /* the stream goes to the network peer (net_sysex.c) */
+#endif
     uint32_t ms, held;                          /* the last begin or put (fm1_ms); streams let go (plat_sysex_hold) */
 } sxs;
 int plat_sysex_begin(void)
 {
+#if FM1B_WIFI_REMOTE
+    sxs.net = (uint8_t)NX_ON();
+    if (sxs.net) {
+        sxs.on = 1, sxs.cut = 0, sxs.k = 0, sxs.ms = fm1_ms;
+        return 0;
+    }
+#endif
     if (!usb.config || sx_busy)
         return -1;
     sx_busy = 1;
@@ -294,6 +325,13 @@ int plat_sysex_put(const uint8_t *p, uint32_t n)
     if (!sxs.on || sxs.cut)
         return -1;
     sxs.ms = fm1_ms;
+#if FM1B_WIFI_REMOTE
+    if (sxs.net) {
+        if (nx_out(p, n))
+            sxs.cut = 1;
+        return sxs.cut ? -1 : 0;
+    }
+#endif
     for (i = 0; i < n; i++) {
         if (sxs.k == 3u && sxs_pkt(4u)) {       /* (a full packet goes when the next byte comes: the last carries F7) */
             sxs.cut = 1;
@@ -306,6 +344,13 @@ int plat_sysex_put(const uint8_t *p, uint32_t n)
 int plat_sysex_end(void)
 {
     int rc = -1;
+#if FM1B_WIFI_REMOTE
+    if (sxs.net) {
+        rc = sxs.on && !sxs.cut ? nx_flush() : (nx_flush(), -1);
+        sxs.on = 0, sxs.net = 0;
+        return rc;
+    }
+#endif
     if (sxs.on && !sxs.cut && sxs.k) {
         if (sxs.k < 3u)
             sxs.acc[2] = 0;
@@ -532,7 +577,8 @@ static void midi_counted(int port, int out, uint32_t pkt)
 uint32_t plat_midi_count(int port, int out) { return port >= 0 && port < NPORTS ? midi_n[port][!!out] : 0; }
 uint32_t plat_midi_ago(int port, int out)
 {
-    return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
+    uint32_t t = port < 0 || port >= NPORTS ? 0 : midi_t[port][!!out], ago = plat_ms() - t;
+    return !t ? 0xFFFFFFFFu : (int32_t)ago < 0 ? 0 : ago;    /* (| 1u: the stamp can be 1 ms ahead) */
 }
 uint32_t plat_midi_out_room(uint32_t to)
 {

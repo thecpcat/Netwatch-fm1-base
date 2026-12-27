@@ -235,6 +235,7 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 #ifdef APP_TOUCH
 #include "touch.h"                     /* velocity and pressure from the keys (lib/touch.c) */
 #endif
+#include "batt_volts.h"                  /* the battery's volts and charge (plat_battery_mv) */
 #include "fm1b_config.h"
 static const uint8_t HOST_WHITE_K[16] = PLAT_WHITE_KEYS, HOST_BLACK_K[11] = PLAT_BLACK_KEYS;
 /* "spin": encoder steps exactly as given; an app that accelerates its knobs reads this (#ifdef PLAT_HOST) */
@@ -335,7 +336,7 @@ int32_t plat_enc(int role)
     return v;
 }
 uint32_t plat_master(void) { return mirror_in_master(master); }
-#ifdef __EMSCRIPTEN__
+#ifdef PLAT_WEB                        /* (the browser emulator and the .rfm1, both zig cc's wasm32-wasi) */
 int plat_battery(void) { return -1; }  /* the browser emulator has no battery: not read, so none is shown */
 #ifdef APP_BATTERY_RAW
 int32_t plat_battery_raw(void) { return 0; }     /* (not read, as a device's before its first reading) */
@@ -347,7 +348,8 @@ int32_t plat_battery_raw(void) { return 620; }   /* (full: over the third bar's 
 #endif
 #endif
 #ifdef APP_BATTERY_RAW
-int plat_battery_charging(void) { return 0; }   /* (the host and the emulator: on the cell) */
+int plat_battery_charging(void) { return -1; }   /* (the host and the emulator: not available, as on the device) */
+int32_t plat_battery_mv(void) { return batt_mv(plat_battery_raw()); }
 #endif
 static uint32_t host_bl = PLAT_BACKLIGHT_FULL;   /* plat_backlight's level (expect backlight) */
 void plat_backlight(uint32_t level)
@@ -644,7 +646,8 @@ static int usbh_expect(const char *what, int *got)    /* the model's state for e
 }
 uint32_t plat_midi_ago(int port, int out)
 {
-    return port < 0 || port >= NPORTS || !midi_t[port][!!out] ? 0xFFFFFFFFu : plat_ms() - midi_t[port][!!out];
+    uint32_t t = port < 0 || port >= NPORTS ? 0 : midi_t[port][!!out], ago = plat_ms() - t;
+    return !t ? 0xFFFFFFFFu : (int32_t)ago < 0 ? 0 : ago;    /* (| 1u: the stamp can be 1 ms ahead) */
 }
 static uint32_t midi_in_from;
 uint32_t plat_midi_in_from(void) { return midi_in_from; }
@@ -822,6 +825,32 @@ uint32_t plat_ble_device_flags(void) { return 0; }
 int plat_ble_rpa_resolve(const uint8_t irk[16], const uint8_t addr[6]) { (void)irk, (void)addr; return 0; }
 #else
 static void bdev_report(void) {}
+#endif
+/* the device's settings service (plat.h APP_BLE_AUX): the stand-in has one once READY; writes counted and the last
+ * kept (host tests: "expect aux_writes N") */
+#ifdef APP_BLE_AUX
+static uint16_t baux_want;
+static uint32_t baux_writes;
+static uint8_t baux_last[256];
+static uint32_t baux_last_n;
+void plat_ble_aux_want(uint16_t uuid16) { baux_want = uuid16; }
+int plat_ble_aux_ready(void) { return baux_want && bdev_state == BLE_DEV_READY; }
+int plat_ble_aux_write(const uint8_t *d, uint32_t n)
+{
+    if (!plat_ble_aux_ready() || n > sizeof baux_last)
+        return -1;
+    memcpy(baux_last, d, n);
+    baux_last_n = n;
+    baux_writes++;
+    return 0;
+}
+int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len)
+{
+    if (i != 0 || !plat_ble_aux_ready())
+        return 0;
+    uuid[0] = (uint8_t)baux_want, uuid[1] = (uint8_t)(baux_want >> 8), *len = 2;
+    return 1;
+}
 #endif
 void plat_ble_enable(int on)
 {
@@ -1304,6 +1333,8 @@ static uint8_t hsx_streaming, hsx_scut;          /* a stream begun (plat_sysex_b
 static uint32_t hsx_sk;                          /* the stream's bytes not yet in a packet (0..3) */
 uint32_t plat_sysex_room(void) { return hsx_session && !hsx_streaming ? (HSX_RING - hsx_q) * 3u : 0u; }
 uint32_t plat_sysex_queued(void) { return hsx_q * 3u; }
+static uint8_t hsx_taken;                        /* plat_sysex_take, in the frame being read (hsx_in; the emulator's web_sx_in) */
+void plat_sysex_take(void) { hsx_taken = 1; }
 uint32_t plat_usb_session(void) { return hsx_session; }
 int plat_usb_alive(void) { return hsx_session != 0u; }   /* (the script's usb unplug: no computer on the bus) */
 static void hsx_ms(void)                        /* one millisecond of USB: the computer reads */
@@ -3408,6 +3439,10 @@ static int expect(const char *what, const char *val)
 #ifdef APP_BATTERY_RAW
     else if (!strcmp(what, "battery_raw"))          /* plat_battery_raw: the battery's reading (the host's: full) */
         got = (int)plat_battery_raw();
+    else if (!strcmp(what, "battery_charging"))     /* plat_battery_charging: -1, the chip cannot tell (as on the device) */
+        got = plat_battery_charging();
+    else if (!strcmp(what, "battery_mv"))           /* plat_battery_mv (the host's full cell: 620 counts) */
+        got = (int)plat_battery_mv();
 #endif
     else if (!strcmp(what, "backlight"))            /* plat_backlight's level, 0 .. 16 */
         got = (int)host_bl;
@@ -3441,6 +3476,12 @@ static int expect(const char *what, const char *val)
         got = ble_state;
     else if (!strcmp(what, "ble_dev"))              /* the Bluetooth MIDI device: BLE_DEV_* (4 connected) */
         got = bdev_state;
+#ifdef APP_BLE_AUX
+    else if (!strcmp(what, "aux_writes"))           /* plat_ble_aux_write calls taken */
+        got = (int)baux_writes;
+    else if (!strncmp(what, "aux_byte", 8))         /* aux_byteN: byte N of the last write */
+        got = (uint32_t)atoi(what + 8) < baux_last_n ? baux_last[atoi(what + 8)] : -1;
+#endif
 #ifdef APP_CPU_KHZ
     else if (!strcmp(what, "cpu_khz"))              /* plat_cpu_khz: the CPU's clock (the host's: 0, none) */
         got = (int)plat_cpu_khz();
@@ -3707,8 +3748,11 @@ static int hsx_in(const char *hex)
     if (!hsx_session)
         return 0;                                 /* (no computer: nothing comes in) */
 #ifdef APP_SYSEX_BYTE
+    hsx_taken = 0;
     for (i = 0; i < n && (i == 0 || i + 1u == n || raw[i] < 0x80u); i++)
         app_sysex_byte(raw[i]);                   /* (as the USB interrupt hands them over: to a status inside) */
+    if (hsx_taken)
+        return 0;                                 /* (plat_sysex_take: the app's, not queued) */
 #endif
     if (!ok || n - 2u > HOST_SX_MAX)
         return 0;                                 /* (a status byte inside, or too long: the device drops it) */

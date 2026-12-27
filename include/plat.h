@@ -80,12 +80,14 @@ int plat_headphones(void);             /* the headphone jack's switch (PB5: 0 wi
                                         * pass and debounced (a state counts once the pin held it 100 ms: the contact
                                         * bounces ~150 ms a plug): 1 headphones in, 0 nothing plugged; -1 not read yet (the
                                         * host: its script's "jack"). The speaker mutes itself in hardware on a plug */
-int plat_battery_charging(void);       /* the supply, read from the chip's own power registers twice a second (P33: P3_LDO5V_CON bit 5
-                                        * LDO5V_DET, P3_CHG_CON0 bit 0 CHARGE_EN, P3_CHG_READ bit 0 the charge-full flag; JieLi AC79
-                                        * SDK p33.h): 0 no 5 V on the supply pin (running on the cell), 1 5 V present and the
-                                        * chip's charger not running (full, off, or an external charger), 2 5 V present, the chip's
-                                        * charger on and not full = charging; -1 not read yet. The registers are the SDK's: not yet
-                                        * measured on an FM-1. Built for an app with APP_BATTERY_RAW (below) */
+int plat_battery_charging(void);       /* whether the battery is charging: -1, the chip cannot tell (an FM-1 has no charger line it can
+                                        * read: the charger is a separate IC; plat_battery's 4, a USB host configured, says data, not
+                                        * charge). 0 on the cell, 1 powered and not charging, 2 charging are for a board whose chip
+                                        * reads its charger. Built for an app with APP_BATTERY_RAW (below) */
+int32_t plat_battery_mv(void);         /* the cell's volts in mV from plat_battery_raw (device/batt_volts.h: 6.61 mV a count, measured on one
+                                        * unit with a meter between 3.65 and 4.14 V; the rest of the units are not), 0 = not read yet. About
+                                        * 45 mV high while a charger is connected, and lower under load (the cell's own sag). Built for an
+                                        * app with APP_BATTERY_RAW (below) */
 
 /* lights: bright buttons and keys, and dim ones (a short pulse each scan frame; a bright bit wins); glow 0 the dim
  * ones off, 1 low, 2 high. Bit NB in buttons / dim_buttons is PLAY's second, green LED */
@@ -275,6 +277,17 @@ int plat_ble_device_fail(uint32_t *code);   /* why the last connection to a devi
                                         * code (the link layer's reason, the ATT error or the SMP reason) */
 uint32_t plat_ble_device_flags(void);  /* PLAT_BLE_DF_* */
 int plat_ble_rpa_resolve(const uint8_t irk[16], const uint8_t addr[6]);   /* 1: addr is a private address made from irk */
+/* A device's own settings service beside its MIDI (app.h APP_BLE_AUX, the own stack's central only; else none of this
+ * does anything): plat_ble_aux_want names its 16-bit service UUID (e.g. M-VAVE's 0xAE40) before connecting; once the
+ * device is READY its services are listed and that one's first writable characteristic is found, and
+ * plat_ble_aux_ready says so; plat_ble_aux_write sends bytes to it (0 sent, -1 not ready or too long, -2/-3 not now:
+ * try again later); its notifications come to app_ble_aux_rx (the radio's interrupt: short). plat_ble_aux_svc lists
+ * the device's services (uuid: 2 or 16 bytes, least significant first) for a tool. */
+void plat_ble_aux_want(uint16_t uuid16);
+int plat_ble_aux_ready(void);
+int plat_ble_aux_write(const uint8_t *d, uint32_t n);
+int plat_ble_aux_svc(int i, uint8_t uuid[16], int *len);
+void app_ble_aux_rx(const uint8_t *d, uint32_t n);
 void app_ble_scan_report(const uint8_t *pdu, uint32_t n, uint32_t rssi);
 void app_ble_device_keys(const struct plat_ble_keys *k);
 /* Bluetooth on or off, as the player asks: off ends every link, stops advertising and scanning (the radio quiet);
@@ -403,6 +416,24 @@ int plat_net_task(void (*fn)(void *), void *arg, const char *name);   /* a task 
  * Everything runs from the main loop, a step a pass (plat_yield too). Main loop only, unless said. */
 #ifndef FM1B_WIFI_OWN
 #define FM1B_WIFI_OWN 0
+#endif
+/* The Wi-Fi remote's way in (fm1.toml wifi_remote = true, device/wifi_remote.c, docs/wifi/REMOTE.md): a device not
+ * paired yet waits a minute. By default the panel's PLAY held 2 s lets it in; an app whose PLAY held is its own
+ * defines APP_WIFI_ADMIT (app.h) and lets it in from its own UI. Main loop only. (Without the option: none waits.)
+ *   int plat_wifi_remote_waiting(void)  1 while a device waits to be let in
+ *   int plat_wifi_remote_admit(void)    let that device in: 1 done, 0 none waiting
+ *   void plat_wifi_remote_show_join(void)  how to join the FM-1's own network (its name and password) on the screen
+ *                                       for 30 s, as PLAY held 2 s with nobody waiting does: only with wifi_ap, while
+ *                                       the FM-1 is the access point, and never over a paired device's screen.
+ *                                       Nothing is shown unless asked (not at power-on) */
+#if FM1B_WIFI_REMOTE
+int plat_wifi_remote_waiting(void);
+int plat_wifi_remote_admit(void);
+void plat_wifi_remote_show_join(void);
+#else
+static inline int plat_wifi_remote_waiting(void) { return 0; }
+static inline int plat_wifi_remote_admit(void) { return 0; }
+static inline void plat_wifi_remote_show_join(void) {}
 #endif
 #define PLAT_WIFI_STORE_SIZE 336u
 enum { WIFI_MODE_OFF, WIFI_MODE_AUTO, WIFI_MODE_MAN, WIFI_MODE_AP, WIFI_MODE_AP_MAN, WIFI_MODE_JANK, WIFI_MODE_JANK_HOST, WIFI_MODE_JANK_AUTO };   /* JANK_AUTO: MODE JANK (wifi/wifi_jank.h: the FM-1s of a GROUP on one channel, no access point), what is stored; WIFI_MODE_JANK asks for it too, and a
@@ -724,6 +755,11 @@ int plat_sysex_send(const uint8_t *frame, uint32_t n);   /* 0 = queued whole; -1
 uint32_t plat_sysex_room(void);        /* the bytes of SysEx the ring takes now without a wait: 0 with no computer, the
                                         * bus asleep, or a send under way. A send that must never wait checks it */
 uint32_t plat_sysex_queued(void);      /* the bytes still in the ring, not yet read (0: all out) */
+/* from app_sysex_byte (APP_SYSEX_BYTE, below), inside a frame: the rest of it is the app's, read byte by byte there, and
+ * it is not queued for the main loop (no app_sysex for it). The main loop takes one frame a pass, so with a screen
+ * drawn every pass many small frames fill that queue, and the notes behind them wait too. Not for the platform's own
+ * frames (F0 7D 53, F0 7D 4C, the update's): taken, they are lost */
+void plat_sysex_take(void);
 /* a frame streamed as it is made, for one too long to build first (a screen mirrored as it is drawn): begin, its bytes
  * F0 .. F7 in any number of puts, end. The ring is the stream's from begin to end (no other SysEx, no note out in
  * between: keep it short), each packet going in as soon as it is whole. A put waits while the ring is full and the
@@ -1195,13 +1231,15 @@ int app_stats_quiet(void);
  *   APP_BOOT        void app_boot(void)           once, after the platform is up, before app_ui_init (a radio)
  *   APP_LOOP        void app_loop(void)           every pass of the main loop (a radio's tasks)
  *   APP_YIELD       void app_yield(void)          from plat_yield, inside long work
+ *   APP_BLE_AUX     void app_ble_aux_rx(const uint8_t *d, uint32_t n)   a Bluetooth MIDI device's own settings service
+ *                   (plat_ble_aux_*, above), about 900 B of RAM: its notifications. The radio's interrupt: short
  *   APP_BLE_PEERS   app_ble_scan_report, app_ble_device_keys   the devices one by one (plat_ble_connect_peer, above):
  *                   each advertising report a scan hears, a pairing's keys
  *   APP_OVERLOAD    void app_overload(void)       the render took over 90 % of its time (shed voices)
  *   APP_SPLASH      void app_splash(void)         the first screen at boot, instead of the name
  *   APP_GAIN(m)     the render's gain from MASTER's position m (0..4096; default the square, m * m >> 12)
  *   APP_BATTERY_RAW (no function) plat_battery_raw and plat_battery_charging are built (the battery's reading, for
- *                   an app's own volts; whether 5 V is on the supply and the chip's charger runs)
+ *                   an app's own volts; the charging state, -1 on the FM-1)
  *   APP_CPU_KHZ     (no function) plat_cpu_khz is built (the CPU's clock)
  *   APP_CPU_396     int app_cpu_396(void)        at the start, once, before the platform's set-up (the store readable:
  *                   plat_store_head): 1 = run the CPU at 396 MHz instead of the stock 360 (the app's saved setting; fm1.toml
@@ -1218,7 +1256,8 @@ int app_stats_quiet(void);
  *                   (p: the bytes between F0 and F7); 1 = the app's. Its answers: plat_sysex_send. Main loop
  *   APP_SYSEX_BYTE  void app_sysex_byte(uint8_t b)   every byte of a SysEx from USB, F0 and F7 too (realtime bytes
  *                   left out; another status inside ends the frame, unseen here), as it comes: an app's own frames longer
- *                   than APP_SYSEX's (640 bytes between F0 and F7; a DX7 bank is 4104). In the USB interrupt: keep it short
+ *                   than APP_SYSEX's (640 bytes between F0 and F7; a DX7 bank is 4104). In the USB interrupt: keep it short.
+ *                   A frame it has recognised it can keep for itself with plat_sysex_take() (above)
  *   APP_USB_CMD     void app_usb_cmd(const uint8_t *d, uint32_t n)   a frame in the update's framing (above). Main loop
  *   APP_USB_HOST_NAME (no function) plat_usb_host_name is built (the USB host reads the device's product string)
  *   APP_REDRAW      void app_redraw(void)        draw the whole screen again at the next frame (the mirror lost a part)

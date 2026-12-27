@@ -736,6 +736,17 @@ static int log_frame(const uint8_t *p, uint32_t n)
         *q = 0;
         log_line_send(r);
     }
+    {   /* the battery's reading (its slow average: plat_fm1.c plat_battery has the bars' limits); 0: none yet */
+        char r[24], *q = r;
+        const char *t = "battery raw ";
+        uint32_t v = (uint32_t)batt_raw, d = 1000u;
+        while (*t)
+            *q++ = *t++;
+        for (; d; d /= 10u)
+            *q++ = (char)('0' + v / d % 10u);
+        *q = 0;
+        log_line_send(r);
+    }
     {   /* why this boot: the reset's sources (fm1_sys.h fm1_boot: p3 bit0 power-on, 1 VDDIO low, 2 watchdog, 3 VCM,
          * 4 long press, 5 1.2 V, 6 soft; src bit5 soft) and the watchdog's control */
         static const char H[] = "0123456789ABCDEF";
@@ -1027,6 +1038,10 @@ static int remote_frame(const uint8_t *p, uint32_t n)
         return 1;
     }
     ack[4] = p[3];
+#if FM1B_WIFI_REMOTE
+    if (wr_lc)
+        return 1;                                    /* (from the Wi-Fi remote: no answer over USB) */
+#endif
     ota_wire_send(ack, sizeof ack);
     return 1;
 }
@@ -1453,11 +1468,13 @@ static void usb_cmd(uint32_t d)
 #endif
 #if FM1B_MIRROR
     if (d == 8u && ota_dec[2] == MR_REQ) {
-        mirror_cmd(ota_dec[6]);                     /* the screen mirrored: on, off, refresh */
+        if (mr_from_usb(ota_dec[6]))                /* (the viewer's link: USB, or USB beside Wi-Fi's) */
+            mirror_cmd(ota_dec[6]);                 /* the screen mirrored: on, off, refresh */
         return;
     }
     if (d == 12u && ota_dec[2] == MR_REMOTE) {
-        mirror_remote(ota_dec + 6);                 /* the host's hands while it mirrors */
+        if (mr_from_usb(-1))
+            mirror_remote(ota_dec + 6);             /* the host's hands while it mirrors */
         return;
     }
 #endif
@@ -1778,7 +1795,6 @@ static void fm1_main(void)
     int32_t knob = 512 * 16;
     uint32_t batt_t = 0;                            /* (the battery's last reading, fm1_ms) */
     int32_t batt_acc = 0;                           /* (batt_filter's sum) */
-    uint32_t supply_t = 0;                          /* (the supply's: plat_battery_charging) */
     uint32_t last_frame = 0;
     int took;                                       /* a SysEx frame taken this pass (not the updater's) */
     int waiting;                                    /* a SysEx frame was waiting at this pass's look */
@@ -1980,18 +1996,13 @@ static void fm1_main(void)
             if (b > 0)
                 batt_raw = batt_filter(&batt_acc, b);
         }
-#ifdef APP_BATTERY_RAW
-        if (fm1_ms - supply_t >= 500u) {            /* the supply: 5 V and the charger (plat_battery_charging) */
-            uint32_t f = irq_save();
-            plat_supply_read();
-            irq_restore(f);
-            supply_t = fm1_ms;
-        }
-#endif
         fm1b_dbg.stage = 2;                         /* (breadcrumbs: where a watchdog reset found the loop) */
         ble_poll();                                 /* Bluetooth's tasks, once started */
 #if FM1B_WIFI
         wifi_poll();                                /* WiFi's tasks, once on */
+#endif
+#if FM1B_WIFI_REMOTE
+        wr_poll();                                  /* the Wi-Fi remote: its port, a pairing code shown (wifi_remote.c) */
 #endif
         fm1b_dbg.stage = 3;
 #ifdef APP_LOOP
@@ -2006,6 +2017,10 @@ static void fm1_main(void)
             uint32_t n;
             took = 0;
             waiting = ota_frame_get(&p, &n);
+#if FM1B_WIFI_REMOTE && defined APP_SYSEX
+            if (waiting)
+                nx.usb_seen = fm1_ms | 1u;           /* (USB spoke, before the takers run: their answers back to it) */
+#endif
             if (waiting && (ann_frame(p, n, fm1_ms) || log_frame(p, n) || CL_REQUEST(p, n) ||
                                           DS_REQUEST(p, n) || remote_frame(p, n)
 #if FM1B_WIFI
@@ -2046,6 +2061,20 @@ static void fm1_main(void)
             }
         }
 #endif
+#if FM1B_WIFI_REMOTE && defined APP_SYSEX
+        if (!waiting) {                             /* a Wi-Fi peer's frame, when no USB one waits: the app's only (the
+                                                     * platform's own readouts and the updater stay on USB); its
+                                                     * answers back to the peer (net_sysex.c) */
+            const uint8_t *p;
+            uint32_t n;
+            if (nx_take(&p, &n)) {
+                nx.route = 1;
+                (void)app_sysex(p, n);
+                nx.route = 0;
+                nx_done();
+            }
+        }
+#endif
         fm1b_dbg.stage = 4;
         if (waiting && !took)                       /* (only the frame none took: with none waiting at the look above, one that
                                                      * came in since would be the updater's and dropped, unseen by the app) */
@@ -2055,6 +2084,7 @@ static void fm1_main(void)
         bu_step();                                  /* a backup streaming to the host */
 #endif
 #if FM1B_MIRROR
+        mr_net_poll();                              /* a viewer's request on Wi-Fi (mirror_wifi.c) */
         mirror_step();                              /* the screen mirrored: input reports, redraws, timeouts */
 #endif
 #if FM1B_COMPANION
