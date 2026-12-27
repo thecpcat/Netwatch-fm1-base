@@ -125,6 +125,27 @@ void wifi_ip_set_echo_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_i
     wip->echo_ctx = ctx;
 }
 
+void wifi_ip_set_dhcp_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_ip_dhcp_event_t *event, void *ctx),
+                                    void *ctx)
+{
+    if (!wip)
+        return;
+    wip->dhcp_rx = fn;
+    wip->dhcp_ctx = ctx;
+}
+
+static void notify_dhcp(struct wifi_ip *wip, uint8_t type, uint32_t src_ip, uint32_t offered_ip, uint32_t len)
+{
+    wifi_ip_dhcp_event_t event;
+    if (!wip->dhcp_rx)
+        return;
+    event.type = type;
+    event.src_ip = src_ip;
+    event.offered_ip = offered_ip;
+    event.payload_len = (uint16_t)(len > UINT16_MAX ? UINT16_MAX : len);
+    wip->dhcp_rx(&event, wip->dhcp_ctx);
+}
+
 void wifi_ip_arp_learn(struct wifi_ip *wip, uint32_t ip, const uint8_t mac[6])
 {
     if (wip)
@@ -656,6 +677,7 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 uint32_t xid = wip_read_u32_be(payload + 4);
                 uint32_t yiaddr = wip_read_u32_be(payload + 16);
                 uint8_t msg_type = 0;
+                uint8_t options_valid = 1;
                 uint32_t server_id = 0, netmask = 0, gw = 0, dns = 0;
                 uint32_t o;
 
@@ -669,9 +691,15 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                         uint8_t code = payload[o++];
                         uint8_t olen = 0;
                         if (code == 0) continue;
-                        if (o >= payload_len) break;
+                        if (o >= payload_len) {
+                            options_valid = 0;
+                            break;
+                        }
                         olen = payload[o++];
-                        if (o + olen > payload_len) break;
+                        if (o + olen > payload_len) {
+                            options_valid = 0;
+                            break;
+                        }
 
                         if (code == 53 && olen >= 1)
                             msg_type = payload[o];
@@ -687,6 +715,12 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                         o += olen;
                     }
                 }
+
+                if (options_valid && payload[236] == 0x63 && payload[237] == 0x82 &&
+                    payload[238] == 0x53 && payload[239] == 0x63 &&
+                    ((msg_type == 2 && wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING) ||
+                     (msg_type == 5 && wip->dhcp_state == WIFI_IP_DHCP_REQUESTING) || msg_type == 6))
+                    notify_dhcp(wip, msg_type, src_ip, yiaddr, payload_len);
 
                 if (wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING && msg_type == 2) { /* Offer */
                     if (!tx_buf || !tx_len || tx_cap < WIFI_IP_DHCP_TX_LEN)

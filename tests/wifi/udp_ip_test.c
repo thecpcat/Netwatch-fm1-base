@@ -8,6 +8,59 @@
 static unsigned accepted;
 static uint16_t delivered_port;
 static uint32_t delivered_len;
+static wifi_ip_dhcp_event_t dhcp_seen[3];
+static uint32_t dhcp_count;
+static void put16(uint8_t *p, uint32_t n);
+static void put32(uint8_t *p, uint32_t n);
+static uint32_t packet(uint8_t *f, uint16_t dport, uint32_t payload);
+
+static void observe_dhcp(const wifi_ip_dhcp_event_t *event, void *ctx)
+{
+    (void)ctx;
+    assert(dhcp_count < 3u);
+    dhcp_seen[dhcp_count++] = *event;
+}
+
+static void test_dhcp_events(const struct wifi_ip *base)
+{
+    static const uint8_t cookie[4] = {0x63, 0x82, 0x53, 0x63};
+    struct wifi_ip ip = *base;
+    uint8_t f[400], tx[316];
+    uint32_t tx_len = 0, n;
+    memset(&ip.ports, 0, sizeof ip.ports);
+    ip.dhcp_xid = 0x12345678u;
+    wifi_ip_set_dhcp_event_handler(&ip, 0, 0);
+    wifi_ip_set_dhcp_event_handler(&ip, observe_dhcp, 0);
+    n = packet(f, WIFI_IP_DHCP_PORT_CLIENT, 248u);
+    memset(f + 60, 0, 248u);
+    f[60] = 2u;
+    put32(f + 64, ip.dhcp_xid);
+    put32(f + 76, 0x0a000001u);
+    memcpy(f + 296, cookie, sizeof cookie);
+    f[300] = 53u;
+    f[301] = 1u;
+    f[302] = 2u;
+    f[303] = 255u;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 1);
+    assert(dhcp_count == 1u && dhcp_seen[0].type == 2u);
+    assert(dhcp_seen[0].src_ip == 0x0a000002u && dhcp_seen[0].offered_ip == 0x0a000001u);
+    assert(dhcp_seen[0].payload_len == 248u && ip.dhcp_state == WIFI_IP_DHCP_REQUESTING);
+    f[302] = 5u;
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
+    assert(dhcp_count == 2u && dhcp_seen[1].type == 5u && ip.ip == 0x0a000001u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_BOUND);
+    f[302] = 6u;
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
+    assert(dhcp_count == 3u && dhcp_seen[2].type == 6u);
+    put32(f + 64, ip.dhcp_xid + 1u);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
+    assert(dhcp_count == 3u);
+    put32(f + 64, ip.dhcp_xid);
+    memset(f + 296, 0, sizeof cookie);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
+    assert(dhcp_count == 3u);
+}
 
 static void put16(uint8_t *p, uint32_t n)
 {
@@ -194,6 +247,7 @@ int main(void)
     assert(accepted == 3 && delivered_len == 24);
     test_tx(&ip, peer);
     test_tx_capacity_guards(&ip);
+    test_dhcp_events(&ip);
     for (i = 0; i < 572; i++) {
         n = packet(f, 2055, 512);
         assert(wifi_ip_rx_frame(&ip, f, i, 0, 0, 0, 0) != 0);

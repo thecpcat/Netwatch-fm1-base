@@ -318,9 +318,73 @@ static void air_icmp_ping(unsigned payload)
     air_queue(f, 32u + n);
 }
 
+static void air_udp_datagram(uint16_t port, const uint8_t *payload, uint32_t len)
+{
+    uint8_t f[640], ipv4[20 + 8 + 512];
+    uint32_t ip = plat_wifi_addr(), src = 0xC0A80101u;
+    uint32_t n = 28u + len;
+    uint16_t sum;
+    if (!air.ip.ip || !ip || len > 512u)
+        return;
+    memset(f, 0, sizeof f);
+    memset(ipv4, 0, sizeof ipv4);
+    f[0] = 0x08;
+    f[1] = 0x01;
+    memcpy(f + 4, air.bssid, 6);
+    memcpy(f + 16, air.bssid, 6);
+    memcpy(f + 10, air.bssid, 6);
+    f[24] = 0xAA; f[25] = 0xAA; f[26] = 3; f[30] = 8;
+    ipv4[0] = 0x45;
+    ipv4[2] = (uint8_t)(n >> 8); ipv4[3] = (uint8_t)n;
+    ipv4[8] = 64; ipv4[9] = 17;
+    ipv4[12] = (uint8_t)(src >> 24); ipv4[13] = (uint8_t)(src >> 16);
+    ipv4[14] = (uint8_t)(src >> 8); ipv4[15] = (uint8_t)src;
+    ipv4[16] = (uint8_t)(ip >> 24); ipv4[17] = (uint8_t)(ip >> 16);
+    ipv4[18] = (uint8_t)(ip >> 8); ipv4[19] = (uint8_t)ip;
+    sum = ip_chksum(ipv4, 20); ipv4[10] = (uint8_t)(sum >> 8); ipv4[11] = (uint8_t)sum;
+    ipv4[20] = 0x9C; ipv4[21] = 0x40;
+    ipv4[22] = (uint8_t)(port >> 8); ipv4[23] = (uint8_t)port;
+    ipv4[24] = (uint8_t)((8u + len) >> 8); ipv4[25] = (uint8_t)(8u + len);
+    memcpy(ipv4 + 28, payload, len);
+    memcpy(f + 32, ipv4, n);
+    air_queue(f, 32u + n);
+}
+
 /* the script's commands (host/plat_host.c): 1 = handled */
 static int air_cmd(const char *cmd, const char *a, const char *b, const char *c)
 {
+    if (!strcmp(cmd, "air_dhcp_event")) {
+        wifi_ip_dhcp_event_t event;
+        if (!wl.ip.dhcp_rx)
+            return 1;
+        event.type = (uint8_t)atoi(a);
+        event.src_ip = 0xC0A80101u;
+        event.offered_ip = plat_wifi_addr();
+        event.payload_len = 248u;
+        wl.ip.dhcp_rx(&event, wl.ip.dhcp_ctx);
+        return 1;
+    }
+    if (!strcmp(cmd, "air_udp_hex")) {
+        uint8_t payload[512];
+        uint32_t n = 0;
+        unsigned long port;
+        if (!a[0] || !b[0])
+            return 1;
+        while (b[2u * n] && b[2u * n + 1u] && n < sizeof payload) {
+            char h[3] = {b[2u * n], b[2u * n + 1u], 0};
+            char *end;
+            unsigned v = (unsigned)strtoul(h, &end, 16);
+            if (end != h + 2)
+                return 1;
+            payload[n++] = (uint8_t)v;
+        }
+        port = strtoul(a, 0, 0);
+        if (b[2u * n] || !port || port > 65535u)
+            return 1;
+        printf("  air udp dst %u len %lu\n", (unsigned)atoi(a), (unsigned long)n);
+        air_udp_datagram((uint16_t)atoi(a), payload, n);
+        return 1;
+    }
     if (!strcmp(cmd, "wifi_ping")) {
         air_icmp_ping((unsigned)atoi(a));
         return 1;

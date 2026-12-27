@@ -37,6 +37,13 @@ typedef struct {
     int64_t now_us;
 } wifi_ip_echo_event_t;
 
+typedef struct {
+    uint32_t src_ip;
+    uint32_t offered_ip;
+    uint16_t payload_len;
+    uint8_t type;
+} wifi_ip_dhcp_event_t;
+
 enum wifi_ip_dhcp_state {
     WIFI_IP_DHCP_IDLE = 0,
     WIFI_IP_DHCP_DISCOVERING,
@@ -73,6 +80,8 @@ struct wifi_ip {
     void *ctx;                             /* for both */
     void (*echo_rx)(const wifi_ip_echo_event_t *event, void *ctx);
     void *echo_ctx;
+    void (*dhcp_rx)(const wifi_ip_dhcp_event_t *event, void *ctx);
+    void *dhcp_ctx;
     struct wifi_arp_entry arp_tbl[4];
     uint16_t tx_seq;                       /* 802.11 sequence counter */
     uint8_t protect;                       /* 1: our data frames carry the Protected bit (keys installed: the MAC encrypts) */
@@ -114,6 +123,8 @@ uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf, uint32_t tx_ca
 uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint32_t tx_cap);
 
 void wifi_ip_set_echo_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_ip_echo_event_t *event, void *ctx),
+                                    void *ctx);
+void wifi_ip_set_dhcp_event_handler(struct wifi_ip *wip, void (*fn)(const wifi_ip_dhcp_event_t *event, void *ctx),
                                     void *ctx);
 
 /* Fast early drop filter (Optimist's docs/LINK-DESIGN.md §2.7).
