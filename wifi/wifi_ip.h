@@ -28,7 +28,7 @@
 #define WIFI_IP_IBSS 2u
 #define WIFI_IP_DHCP_REST_US 10000000   /* no address after the Discovers: this long, then they start again (never for good) */
 #define WIFI_IP_ICMP_MAX_LEN 512u
-#define WIFI_IP_DHCP_TX_LEN 316u
+#define WIFI_IP_DHCP_TX_LEN 327u
 
 typedef struct {
     uint32_t src_ip;

@@ -499,6 +499,18 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
         }
     }
 
+    if (msg_type == 1u || msg_type == 3u) {
+        static const char hex[] = "0123456789ABCDEF";
+        dhcp[opt_len++] = 12u;
+        dhcp[opt_len++] = 9u;
+        memcpy(dhcp + opt_len, "FM-1 ", 5u);
+        dhcp[opt_len + 5u] = (uint8_t)hex[wip->mac[4] >> 4];
+        dhcp[opt_len + 6u] = (uint8_t)hex[wip->mac[4] & 0x0Fu];
+        dhcp[opt_len + 7u] = (uint8_t)hex[wip->mac[5] >> 4];
+        dhcp[opt_len + 8u] = (uint8_t)hex[wip->mac[5] & 0x0Fu];
+        opt_len += 9u;
+    }
+
     /* Option 255: End */
     dhcp[opt_len++] = 255;
 
