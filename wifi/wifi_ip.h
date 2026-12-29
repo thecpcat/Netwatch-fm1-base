@@ -49,6 +49,8 @@ enum wifi_ip_dhcp_state {
     WIFI_IP_DHCP_DISCOVERING,
     WIFI_IP_DHCP_REQUESTING,
     WIFI_IP_DHCP_BOUND,
+    WIFI_IP_DHCP_RENEWING,
+    WIFI_IP_DHCP_REBINDING,
     WIFI_IP_DHCP_FAILED                    /* no answer to the last round: resting (WIFI_IP_DHCP_REST_US), then asking again */
 };
 
@@ -70,6 +72,9 @@ struct wifi_ip {
     uint32_t dhcp_xid;                     /* DHCP transaction ID */
     enum wifi_ip_dhcp_state dhcp_state;
     int64_t dhcp_t0;                       /* host time (us) of current state */
+    int64_t dhcp_t1_at;
+    int64_t dhcp_t2_at;
+    int64_t dhcp_expire_at;
     uint8_t dhcp_retries;
     uint16_t ports[WIFI_IP_PORTS];         /* the UDP ports bound (0: a free slot) */
     uint32_t group;                        /* the multicast group joined (host order), 0: none */

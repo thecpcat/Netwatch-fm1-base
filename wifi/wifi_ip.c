@@ -439,9 +439,15 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     uint8_t bcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     uint32_t off, opt_len = 0;
     uint8_t *ip_hdr, *udp_hdr, *dhcp;
+    int renewing = msg_type == 3u && wip && wip->dhcp_state == WIFI_IP_DHCP_RENEWING;
+    int rebinding = msg_type == 3u && wip && wip->dhcp_state == WIFI_IP_DHCP_REBINDING;
 
     if (!wip || !tx_buf || tx_cap < WIFI_IP_DHCP_TX_LEN)
         return 0;
+    if (renewing && !wip->ip)
+        return 0;
+    if (renewing)
+        get_dst_mac(wip, wip->dhcp_server_ip, bcast_mac);
     off = build_80211_data_hdr(wip, bcast_mac, 0x0800u, tx_buf);
     ip_hdr = tx_buf + off;
     udp_hdr = ip_hdr + 20;
@@ -451,8 +457,9 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     ip_hdr[0] = 0x45;
     ip_hdr[8] = 64u;
     ip_hdr[9] = 17u;                                /* UDP */
-    wip_write_u32_be(ip_hdr + 12, 0u);              /* 0.0.0.0 */
-    wip_write_u32_be(ip_hdr + 16, 0xFFFFFFFFu);     /* 255.255.255.255 */
+    wip_write_u32_be(ip_hdr + 12, (renewing || rebinding) ? wip->ip : 0u);
+    wip_write_u32_be(ip_hdr + 16,
+                     renewing ? wip->dhcp_server_ip : 0xFFFFFFFFu);
 
     wip_write_u16_be(udp_hdr + 0, WIFI_IP_DHCP_PORT_CLIENT); /* 68 */
     wip_write_u16_be(udp_hdr + 2, WIFI_IP_DHCP_PORT_SERVER); /* 67 */
@@ -467,6 +474,8 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     /* The broadcast flag, every other try: a broadcast answer is sent once, so a weak signal loses it, where one to our
      * MAC is sent again until we acknowledge it. That is asked for first, and broadcast for a server that cannot. */
     wip_write_u16_be(dhcp + 10, (wip->dhcp_retries & 1u) ? 0x8000u : 0u);
+    if (renewing || rebinding)
+        wip_write_u32_be(dhcp + 12, wip->ip);
     memcpy(dhcp + 28, wip->mac, 6);
 
     /* Magic Cookie (0x63, 0x82, 0x53, 0x63) */
@@ -485,7 +494,7 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
         dhcp[opt_len++] = 3;                        /* Router */
         dhcp[opt_len++] = 6;                        /* DNS */
         dhcp[opt_len++] = 15;                       /* Domain Name */
-    } else if (msg_type == 3) {                     /* Request: Option 50 (Req IP) & Option 54 (Server ID) */
+    } else if (msg_type == 3 && !renewing && !rebinding) { /* Request: Option 50 (Req IP) & Option 54 (Server ID) */
         dhcp[opt_len++] = 50;
         dhcp[opt_len++] = 4;
         wip_write_u32_be(dhcp + opt_len, req_ip);
@@ -520,6 +529,87 @@ static uint32_t build_dhcp_msg(struct wifi_ip *wip, uint8_t msg_type, uint32_t r
     wip_write_u16_be(ip_hdr + 10, ip_chksum(ip_hdr, 20));
 
     return off + 20u + 8u + opt_len;
+}
+
+static int64_t dhcp_deadline(int64_t now_us, uint32_t units, uint32_t micros_per_unit)
+{
+    int64_t delta = (int64_t)((uint64_t)units * micros_per_unit);
+    if (now_us > INT64_MAX - delta)
+        return INT64_MAX;
+    return now_us + delta;
+}
+
+static void dhcp_set_lease(struct wifi_ip *wip, int64_t now_us, uint32_t lease, uint32_t t1, uint32_t t2)
+{
+    if (!lease || lease == UINT32_MAX) {
+        wip->dhcp_t1_at = 0;
+        wip->dhcp_t2_at = 0;
+        wip->dhcp_expire_at = 0;
+        return;
+    }
+    wip->dhcp_expire_at = dhcp_deadline(now_us, lease, 1000000u);
+    wip->dhcp_t1_at = t1 && t1 < lease ? dhcp_deadline(now_us, t1, 1000000u) :
+                                        dhcp_deadline(now_us, lease, 500000u);
+    wip->dhcp_t2_at = t2 && t2 < lease ? dhcp_deadline(now_us, t2, 1000000u) :
+                                        dhcp_deadline(now_us, lease, 875000u);
+    if (wip->dhcp_t1_at >= wip->dhcp_t2_at) {
+        wip->dhcp_t1_at = dhcp_deadline(now_us, lease, 500000u);
+        wip->dhcp_t2_at = dhcp_deadline(now_us, lease, 875000u);
+    }
+}
+
+static int dhcp_active_lease(const struct wifi_ip *wip)
+{
+    return !wip->ap && wip->dhcp_expire_at &&
+           (wip->dhcp_state == WIFI_IP_DHCP_BOUND || wip->dhcp_state == WIFI_IP_DHCP_RENEWING ||
+            wip->dhcp_state == WIFI_IP_DHCP_REBINDING);
+}
+
+static int dhcp_renewal_state(const struct wifi_ip *wip)
+{
+    return wip->dhcp_state == WIFI_IP_DHCP_REQUESTING || wip->dhcp_state == WIFI_IP_DHCP_RENEWING ||
+           wip->dhcp_state == WIFI_IP_DHCP_REBINDING;
+}
+
+static uint32_t dhcp_renew(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint32_t tx_cap)
+{
+    uint32_t len;
+    if (tx_cap < WIFI_IP_DHCP_TX_LEN)
+        return 0;
+    len = build_dhcp_msg(wip, 3, 0, 0, tx_buf, tx_cap);
+    if (len) {
+        wip->dhcp_t0 = now_us;
+        if (wip->dhcp_retries != UINT8_MAX)
+            wip->dhcp_retries++;
+    }
+    return len;
+}
+
+static void dhcp_forget_address(struct wifi_ip *wip)
+{
+    uint32_t old_ip = wip->ip;
+    wip->ip = 0;
+    wip->netmask = 0;
+    wip->gw = 0;
+    wip->dns = 0;
+    wip->dhcp_server_ip = 0;
+    wip->dhcp_offered_ip = 0;
+    wip->dhcp_t1_at = 0;
+    wip->dhcp_t2_at = 0;
+    wip->dhcp_expire_at = 0;
+    if (old_ip && wip->on_addr)
+        wip->on_addr(wip->ctx, 0);
+}
+
+static uint32_t dhcp_restart(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint32_t tx_cap)
+{
+    dhcp_forget_address(wip);
+    if (!tx_buf || tx_cap < WIFI_IP_DHCP_TX_LEN) {
+        wip->dhcp_state = WIFI_IP_DHCP_FAILED;
+        wip->dhcp_t0 = now_us;
+        return 0;
+    }
+    return wifi_ip_dhcp_start(wip, tx_buf, tx_cap);
 }
 
 uint32_t wifi_ip_dhcp_start(struct wifi_ip *wip, uint8_t *tx_buf, uint32_t tx_cap)
@@ -691,7 +781,16 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 uint8_t msg_type = 0;
                 uint8_t options_valid = 1;
                 uint32_t server_id = 0, netmask = 0, gw = 0, dns = 0;
+                uint32_t lease = 0, t1 = 0, t2 = 0;
                 uint32_t o;
+                int renewing;
+
+                if (dhcp_active_lease(wip) && now_us >= wip->dhcp_expire_at) {
+                    if (!tx_buf || !tx_len)
+                        return 0;
+                    *tx_len = dhcp_restart(wip, now_us, tx_buf, tx_cap);
+                    return *tx_len ? 1 : 0;
+                }
 
                 if (xid != wip->dhcp_xid)
                     return 0;
@@ -723,6 +822,12 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                             gw = wip_read_u32_be(payload + o);
                         else if (code == 6 && olen >= 4)
                             dns = wip_read_u32_be(payload + o);
+                        else if (code == 51 && olen == 4)
+                            lease = wip_read_u32_be(payload + o);
+                        else if (code == 58 && olen == 4)
+                            t1 = wip_read_u32_be(payload + o);
+                        else if (code == 59 && olen == 4)
+                            t2 = wip_read_u32_be(payload + o);
 
                         o += olen;
                     }
@@ -731,8 +836,15 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 if (options_valid && payload[236] == 0x63 && payload[237] == 0x82 &&
                     payload[238] == 0x53 && payload[239] == 0x63 &&
                     ((msg_type == 2 && wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING) ||
-                     (msg_type == 5 && wip->dhcp_state == WIFI_IP_DHCP_REQUESTING) || msg_type == 6))
+                     (msg_type == 5 && dhcp_renewal_state(wip)) || msg_type == 6))
                     notify_dhcp(wip, msg_type, src_ip, yiaddr, payload_len);
+
+                if (msg_type == 6 && options_valid && dhcp_renewal_state(wip)) {
+                    if (!tx_buf || !tx_len)
+                        return 0;
+                    *tx_len = dhcp_restart(wip, now_us, tx_buf, tx_cap);
+                    return *tx_len ? 1 : 0;
+                }
 
                 if (wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING && msg_type == 2) { /* Offer */
                     if (!tx_buf || !tx_len || tx_cap < WIFI_IP_DHCP_TX_LEN)
@@ -748,13 +860,29 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                     return 0;
                 }
 
-                if (wip->dhcp_state == WIFI_IP_DHCP_REQUESTING && msg_type == 5) { /* Ack */
-                    wip->ip = yiaddr;
-                    wip->netmask = netmask ? netmask : 0xFFFFFF00u;
-                    wip->gw = gw;
-                    wip->dns = dns;
+                if (dhcp_renewal_state(wip) && msg_type == 5) {
+                    renewing = wip->dhcp_state != WIFI_IP_DHCP_REQUESTING;
+                    if (!renewing || yiaddr)
+                        wip->ip = yiaddr;
+                    if (!renewing) {
+                        wip->netmask = netmask ? netmask : 0xFFFFFF00u;
+                        wip->gw = gw;
+                        wip->dns = dns;
+                    } else {
+                        if (netmask)
+                            wip->netmask = netmask;
+                        if (gw)
+                            wip->gw = gw;
+                        if (dns)
+                            wip->dns = dns;
+                    }
+                    wip->dhcp_server_ip = server_id ? server_id : src_ip;
                     wip->dhcp_state = WIFI_IP_DHCP_BOUND;
+                    wip->dhcp_retries = 0;
+                    wip->dhcp_t0 = now_us;
+                    dhcp_set_lease(wip, now_us, lease, t1, t2);
                     wip->igmp_t = now_us + 30000000;      /* (the join below; then every 30 s, wifi_ip_poll) */
+                    arp_cache_insert(wip, wip->dhcp_server_ip, frame + 10);
 
                     if (wip->on_addr)
                         wip->on_addr(wip->ctx, wip->ip);
@@ -815,8 +943,32 @@ static uint32_t build_icmp_echo_reply(struct wifi_ip *wip, const uint8_t *icmp, 
 
 uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint32_t tx_cap)
 {
+    uint64_t retry_us;
+
     if (!wip || !tx_buf)
         return 0;
+    if (dhcp_active_lease(wip) && now_us >= wip->dhcp_expire_at)
+        return dhcp_restart(wip, now_us, tx_buf, tx_cap);
+    if (dhcp_active_lease(wip) && wip->dhcp_state != WIFI_IP_DHCP_REBINDING && now_us >= wip->dhcp_t2_at) {
+        if (tx_cap < WIFI_IP_DHCP_TX_LEN)
+            return 0;
+        wip->dhcp_state = WIFI_IP_DHCP_REBINDING;
+        wip->dhcp_retries = 0;
+        return dhcp_renew(wip, now_us, tx_buf, tx_cap);
+    }
+    if (dhcp_active_lease(wip) && wip->dhcp_state == WIFI_IP_DHCP_BOUND && now_us >= wip->dhcp_t1_at) {
+        if (tx_cap < WIFI_IP_DHCP_TX_LEN)
+            return 0;
+        wip->dhcp_state = WIFI_IP_DHCP_RENEWING;
+        wip->dhcp_retries = 0;
+        return dhcp_renew(wip, now_us, tx_buf, tx_cap);
+    }
+    if (dhcp_active_lease(wip) && wip->dhcp_state != WIFI_IP_DHCP_BOUND) {
+        retry_us = 4000000u << (wip->dhcp_retries > 5u ? 4u :
+                                 wip->dhcp_retries ? wip->dhcp_retries - 1u : 0u);
+        if (now_us - wip->dhcp_t0 >= (int64_t)retry_us)
+            return dhcp_renew(wip, now_us, tx_buf, tx_cap);
+    }
     if (wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING || wip->dhcp_state == WIFI_IP_DHCP_REQUESTING) {
         if (now_us - wip->dhcp_t0 < 2000000)            /* (an answer is awaited 2 s, then the Discover again) */
             return 0;
@@ -838,7 +990,8 @@ uint32_t wifi_ip_poll(struct wifi_ip *wip, int64_t now_us, uint8_t *tx_buf, uint
         wip->dhcp_t0 = now_us;
         return wifi_ip_dhcp_start(wip, tx_buf, tx_cap);
     }
-    if (wip->dhcp_state == WIFI_IP_DHCP_BOUND && wip->group && !wip->ap && now_us >= wip->igmp_t) {
+    if ((wip->dhcp_state == WIFI_IP_DHCP_BOUND || wip->dhcp_state == WIFI_IP_DHCP_RENEWING ||
+         wip->dhcp_state == WIFI_IP_DHCP_REBINDING) && wip->group && !wip->ap && now_us >= wip->igmp_t) {
         if (tx_cap < 60u)
             return 0;
         wip->igmp_t = now_us + 30000000;                /* (a switch that snoops forgets a group nobody reports) */

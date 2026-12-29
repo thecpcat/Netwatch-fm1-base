@@ -13,6 +13,7 @@ static uint32_t dhcp_count;
 static void put16(uint8_t *p, uint32_t n);
 static void put32(uint8_t *p, uint32_t n);
 static uint16_t sum16(const uint8_t *p, uint32_t n);
+static uint32_t get32(const uint8_t *p);
 static uint32_t packet(uint8_t *f, uint16_t dport, uint32_t payload);
 
 static void observe_dhcp(const wifi_ip_dhcp_event_t *event, void *ctx)
@@ -98,9 +99,13 @@ static void test_dhcp_events(const struct wifi_ip *base)
     assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
     assert(dhcp_count == 2u && dhcp_seen[1].type == 5u && ip.ip == 0x0a000001u);
     assert(ip.dhcp_state == WIFI_IP_DHCP_BOUND);
+    ip.dhcp_state = WIFI_IP_DHCP_REQUESTING;
     f[302] = 6u;
-    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
+    assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 1);
     assert(dhcp_count == 3u && dhcp_seen[2].type == 6u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_DISCOVERING && ip.ip == 0 && ip.gw == 0);
+    assert(tx_len == 321u && tx[302] == 1u);
+    require_hostname(tx, tx_len);
     put32(f + 64, ip.dhcp_xid + 1u);
     assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
     assert(dhcp_count == 3u);
@@ -108,6 +113,224 @@ static void test_dhcp_events(const struct wifi_ip *base)
     memset(f + 296, 0, sizeof cookie);
     assert(wifi_ip_rx_frame(&ip, f, n, 0, tx, sizeof tx, &tx_len) == 0);
     assert(dhcp_count == 3u);
+}
+
+static uint32_t last_address;
+static unsigned address_events;
+
+static void observe_address(void *ctx, uint32_t address)
+{
+    (void)ctx;
+    last_address = address;
+    address_events++;
+}
+
+static uint32_t dhcp_reply(uint8_t *f, const struct wifi_ip *ip, uint8_t type, uint32_t address,
+                           uint32_t lease, uint32_t t1, uint32_t t2)
+{
+    static const uint8_t codes[3] = {51u, 58u, 59u};
+    uint32_t values[3];
+    uint8_t *body = f + 60;
+    uint32_t offset = 240;
+    uint32_t i;
+    values[0] = lease;
+    values[1] = t1;
+    values[2] = t2;
+    packet(f, WIFI_IP_DHCP_PORT_CLIENT, 240u);
+    memset(body, 0, 240u);
+    body[0] = 2u;
+    body[1] = 1u;
+    body[2] = 6u;
+    put32(body + 4, ip->dhcp_xid);
+    put32(body + 16, address);
+    memcpy(body + 28, ip->mac, 6u);
+    body[236] = 0x63u;
+    body[237] = 0x82u;
+    body[238] = 0x53u;
+    body[239] = 0x63u;
+    body[offset++] = 53u;
+    body[offset++] = 1u;
+    body[offset++] = type;
+    if (type != 6u) {
+        body[offset++] = 54u;
+        body[offset++] = 4u;
+        put32(body + offset, 0x0a000002u);
+        offset += 4u;
+        for (i = 0; i < 3u; i++) {
+            if (values[i]) {
+                body[offset++] = codes[i];
+                body[offset++] = 4u;
+                put32(body + offset, values[i]);
+                offset += 4u;
+            }
+        }
+    }
+    body[offset++] = 255u;
+    put16(f + 34, 28u + offset);
+    put16(f + 56, 8u + offset);
+    put16(f + 42, 0);
+    put16(f + 42, sum16(f + 32, 20));
+    return 60u + offset;
+}
+
+static void bind_lease(struct wifi_ip *ip, int64_t now, uint32_t lease, uint32_t t1, uint32_t t2)
+{
+    uint8_t f[400], tx[WIFI_IP_DHCP_TX_LEN];
+    uint32_t length;
+    uint32_t tx_len = 0;
+    length = dhcp_reply(f, ip, 2u, 0x0a000001u, 0, 0, 0);
+    ip->on_addr = observe_address;
+    ip->dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    assert(wifi_ip_rx_frame(ip, f, length, now, tx, sizeof tx, &tx_len) == 1);
+    assert(ip->dhcp_state == WIFI_IP_DHCP_REQUESTING && tx_len == 327u);
+    require_hostname(tx, tx_len);
+    length = dhcp_reply(f, ip, 5u, 0x0a000001u, lease, t1, t2);
+    assert(wifi_ip_rx_frame(ip, f, length, now, tx, sizeof tx, &tx_len) == 0);
+    assert(ip->dhcp_state == WIFI_IP_DHCP_BOUND && ip->ip == 0x0a000001u);
+    assert(last_address == 0x0a000001u);
+}
+
+static void require_renewal_request(const struct wifi_ip *ip, const uint8_t *tx, uint32_t tx_len,
+                                    uint32_t destination, const uint8_t peer[6], int rebinding)
+{
+    static const uint8_t broadcast[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+    uint8_t length;
+    assert(tx_len == 315u && tx[302] == 3u);
+    assert(get32(tx + 44) == ip->ip);
+    assert(get32(tx + 48) == destination);
+    assert(get32(tx + 72) == ip->ip);
+    assert(!dhcp_option(tx, tx_len, 50u, &length));
+    assert(!dhcp_option(tx, tx_len, 54u, &length));
+    assert(!memcmp(tx + 16, rebinding ? broadcast : peer, 6u));
+    require_hostname(tx, tx_len);
+}
+
+static void test_dhcp_lifecycle(const struct wifi_ip *base)
+{
+    struct wifi_ip ip, saved;
+    uint8_t f[400], tx[WIFI_IP_DHCP_TX_LEN];
+    static const uint8_t peer[6] = {7,8,9,10,11,12};
+    uint32_t tx_len = 0;
+    uint32_t length;
+
+    ip = *base;
+    ip.ip = 0;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    ip.dhcp_xid = 0x87654321u;
+    ip.on_addr = observe_address;
+    last_address = 0;
+    address_events = 0;
+    bind_lease(&ip, 1000000, 100u, 32u, 70u);
+    assert(ip.dhcp_t1_at == 33000000 && ip.dhcp_t2_at == 71000000 && ip.dhcp_expire_at == 101000000);
+    wifi_ip_arp_learn(&ip, ip.dhcp_server_ip, peer);
+    saved = ip;
+    last_address = 0;
+    address_events = 0;
+
+    length = dhcp_reply(f, &ip, 6u, 0, 0, 0, 0);
+    assert(wifi_ip_rx_frame(&ip, f, length, 2000000, tx, sizeof tx, &tx_len) == 0);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_BOUND && ip.ip == 0x0a000001u);
+
+    assert(wifi_ip_poll(&ip, 32999999, tx, sizeof tx) == 0);
+    assert(wifi_ip_poll(&ip, 33000000, tx, (uint32_t)sizeof tx - 1u) == 0);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_BOUND && ip.dhcp_retries == 0);
+    assert(wifi_ip_poll(&ip, 33000000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_RENEWING && ip.dhcp_retries == 1u);
+    require_renewal_request(&ip, tx, 315u, 0x0a000002u, peer, 0);
+    assert(wifi_ip_poll(&ip, 33001000, tx, sizeof tx) == 0);
+    assert(wifi_ip_poll(&ip, 36999999, tx, sizeof tx) == 0);
+    assert(wifi_ip_poll(&ip, 37000000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_RENEWING && ip.dhcp_retries == 2u);
+    require_renewal_request(&ip, tx, 315u, 0x0a000002u, peer, 0);
+
+    length = dhcp_reply(f, &ip, 5u, 0, 100u, 32u, 70u);
+    ip.netmask = 0xffff0000u;
+    ip.gw = 0x0a000002u;
+    ip.dns = 0x0a000002u;
+    assert(wifi_ip_rx_frame(&ip, f, length, 38000000, tx, sizeof tx, &tx_len) == 0);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_BOUND && ip.ip == 0x0a000001u);
+    assert(ip.netmask == 0xffff0000u && ip.gw == 0x0a000002u && ip.dns == 0x0a000002u);
+    assert(ip.dhcp_t1_at == 70000000 && ip.dhcp_t2_at == 108000000 && ip.dhcp_expire_at == 138000000);
+    assert(address_events == 1u && last_address == 0x0a000001u);
+
+    ip = saved;
+    ip.group = 0xe04c4e4bu;
+    ip.igmp_t = 63000000;
+    assert(wifi_ip_poll(&ip, 33000000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_RENEWING);
+    assert(wifi_ip_poll(&ip, 63000000, tx, sizeof tx) == 315u);
+    assert(wifi_ip_poll(&ip, 63001000, tx, sizeof tx) == 60u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_RENEWING && ip.ip == saved.ip);
+
+    ip = saved;
+    assert(wifi_ip_poll(&ip, 71000000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_REBINDING && ip.dhcp_retries == 1u);
+    require_renewal_request(&ip, tx, 315u, 0xffffffffu, peer, 1);
+    assert(wifi_ip_poll(&ip, 75000000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_REBINDING && ip.dhcp_retries == 2u);
+    require_renewal_request(&ip, tx, 315u, 0xffffffffu, peer, 1);
+    length = dhcp_reply(f, &ip, 6u, 0, 0, 0, 0);
+    assert(wifi_ip_rx_frame(&ip, f, length, 76000000, tx, sizeof tx, &tx_len) == 1);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_DISCOVERING && ip.ip == 0 && ip.netmask == 0);
+    assert(ip.gw == 0 && ip.dns == 0 && ip.dhcp_server_ip == 0);
+    assert(!ip.dhcp_t1_at && !ip.dhcp_t2_at && !ip.dhcp_expire_at);
+    assert(last_address == 0 && address_events == 2u);
+    assert(tx_len == 321u && tx[302] == 1u);
+    assert(get32(tx + 44) == 0 && get32(tx + 48) == 0xffffffffu);
+    require_hostname(tx, tx_len);
+
+    ip = saved;
+    assert(wifi_ip_poll(&ip, 101000000, tx, sizeof tx) == 321u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_DISCOVERING && ip.ip == 0);
+    assert(tx[302] == 1u);
+
+    ip = saved;
+    assert(wifi_ip_poll(&ip, 101000000, tx, (uint32_t)sizeof tx - 1u) == 0);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_FAILED && ip.ip == 0);
+
+    ip = saved;
+    length = dhcp_reply(f, &ip, 5u, ip.ip, 100u, 32u, 70u);
+    assert(wifi_ip_rx_frame(&ip, f, length, 101000000, tx, sizeof tx, &tx_len) == 1);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_DISCOVERING && ip.ip == 0);
+    assert(tx_len == 321u && tx[302] == 1u);
+
+    ip = *base;
+    ip.ip = 0;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    ip.dhcp_xid = 0x11223344u;
+    bind_lease(&ip, 2000000, 80u, 0, 0);
+    assert(ip.dhcp_t1_at == 42000000 && ip.dhcp_t2_at == 72000000 && ip.dhcp_expire_at == 82000000);
+    assert(wifi_ip_poll(&ip, 41999999, tx, sizeof tx) == 0);
+    assert(wifi_ip_poll(&ip, 42000000, tx, sizeof tx) == 315u);
+
+    ip = *base;
+    ip.ip = 0;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    bind_lease(&ip, 3000000, 100u, 90u, 80u);
+    assert(ip.dhcp_t1_at == 53000000 && ip.dhcp_t2_at == 90500000 && ip.dhcp_expire_at == 103000000);
+
+    ip = *base;
+    ip.ip = 0;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    bind_lease(&ip, 6000000, 1u, 0, 0);
+    assert(ip.dhcp_t1_at == 6500000 && ip.dhcp_t2_at == 6875000 && ip.dhcp_expire_at == 7000000);
+    assert(wifi_ip_poll(&ip, 6499999, tx, sizeof tx) == 0);
+    assert(wifi_ip_poll(&ip, 6500000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_RENEWING);
+    assert(wifi_ip_poll(&ip, 6875000, tx, sizeof tx) == 315u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_REBINDING);
+    assert(wifi_ip_poll(&ip, 7000000, tx, sizeof tx) == 321u);
+    assert(ip.dhcp_state == WIFI_IP_DHCP_DISCOVERING && !ip.ip);
+
+    ip = *base;
+    ip.ip = 0;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    bind_lease(&ip, 4000000, 0, 0, 0);
+    assert(!ip.dhcp_t1_at && !ip.dhcp_t2_at && !ip.dhcp_expire_at);
+    assert(wifi_ip_poll(&ip, 4000000000LL, tx, sizeof tx) == 0);
+    bind_lease(&ip, 5000000, UINT32_MAX, 0, 0);
+    assert(!ip.dhcp_t1_at && !ip.dhcp_t2_at && !ip.dhcp_expire_at);
+    assert(wifi_ip_poll(&ip, INT64_MAX, tx, sizeof tx) == 0);
 }
 
 static void put16(uint8_t *p, uint32_t n)
@@ -122,6 +345,11 @@ static void put32(uint8_t *p, uint32_t n)
     p[1] = (uint8_t)(n >> 16);
     p[2] = (uint8_t)(n >> 8);
     p[3] = (uint8_t)n;
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
 static uint16_t sum16(const uint8_t *p, uint32_t n)
@@ -300,6 +528,7 @@ int main(void)
     test_tx(&ip, peer);
     test_tx_capacity_guards(&ip);
     test_dhcp_events(&ip);
+    test_dhcp_lifecycle(&ip);
     for (i = 0; i < 572; i++) {
         n = packet(f, 2055, 512);
         assert(wifi_ip_rx_frame(&ip, f, i, 0, 0, 0, 0) != 0);
