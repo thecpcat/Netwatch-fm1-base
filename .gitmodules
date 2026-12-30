@@ -1,3 +1,3 @@
 [submodule "bsp"]
 	path = bsp
-	url = https://github.com/hugelton/felucca-bsp
+	url = https://github.com/thecpcat/Netwatch-fm1-bsp
