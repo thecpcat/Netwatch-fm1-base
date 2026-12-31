@@ -779,7 +779,6 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 uint32_t xid = wip_read_u32_be(payload + 4);
                 uint32_t yiaddr = wip_read_u32_be(payload + 16);
                 uint8_t msg_type = 0;
-                uint8_t options_valid = 1;
                 uint32_t server_id = 0, netmask = 0, gw = 0, dns = 0;
                 uint32_t lease = 0, t1 = 0, t2 = 0;
                 uint32_t o;
@@ -795,51 +794,43 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                 if (xid != wip->dhcp_xid)
                     return 0;
 
-                /* Parse DHCP options after magic cookie */
-                if (payload[236] == 0x63 && payload[237] == 0x82 &&
-                    payload[238] == 0x53 && payload[239] == 0x63) {
-                    for (o = 240; o < payload_len && payload[o] != 255; ) {
-                        uint8_t code = payload[o++];
-                        uint8_t olen = 0;
-                        if (code == 0) continue;
-                        if (o >= payload_len) {
-                            options_valid = 0;
-                            break;
-                        }
-                        olen = payload[o++];
-                        if (o + olen > payload_len) {
-                            options_valid = 0;
-                            break;
-                        }
-
-                        if (code == 53 && olen >= 1)
-                            msg_type = payload[o];
-                        else if (code == 54 && olen >= 4)
-                            server_id = wip_read_u32_be(payload + o);
-                        else if (code == 1 && olen >= 4)
-                            netmask = wip_read_u32_be(payload + o);
-                        else if (code == 3 && olen >= 4)
-                            gw = wip_read_u32_be(payload + o);
-                        else if (code == 6 && olen >= 4)
-                            dns = wip_read_u32_be(payload + o);
-                        else if (code == 51 && olen == 4)
-                            lease = wip_read_u32_be(payload + o);
-                        else if (code == 58 && olen == 4)
-                            t1 = wip_read_u32_be(payload + o);
-                        else if (code == 59 && olen == 4)
-                            t2 = wip_read_u32_be(payload + o);
-
-                        o += olen;
+                /* Validate the whole option list before notifying or changing lease state. */
+                if (payload[236] != 0x63 || payload[237] != 0x82 ||
+                    payload[238] != 0x53 || payload[239] != 0x63)
+                    return 0;
+                for (o = 240; o < payload_len && payload[o] != 255; ) {
+                    uint8_t code = payload[o++], olen;
+                    if (code == 0)
+                        continue;
+                    if (o >= payload_len)
+                        return 0;
+                    olen = payload[o++];
+                    if (olen > payload_len - o ||
+                        (code == 53 && (olen != 1 || msg_type || !payload[o])) ||
+                        ((code == 54 || code == 1 || code == 51 || code == 58 || code == 59) && olen != 4) ||
+                        ((code == 3 || code == 6) && (!olen || (olen & 3u))))
+                        return 0;
+                    switch (code) {
+                    case 53: msg_type = payload[o]; break;
+                    case 54: server_id = wip_read_u32_be(payload + o); break;
+                    case 1: netmask = wip_read_u32_be(payload + o); break;
+                    case 3: gw = wip_read_u32_be(payload + o); break;
+                    case 6: dns = wip_read_u32_be(payload + o); break;
+                    case 51: lease = wip_read_u32_be(payload + o); break;
+                    case 58: t1 = wip_read_u32_be(payload + o); break;
+                    case 59: t2 = wip_read_u32_be(payload + o); break;
                     }
+                    o += olen;
                 }
+                if (o == payload_len || (msg_type == 2 && !yiaddr) ||
+                    (msg_type == 5 && wip->dhcp_state == WIFI_IP_DHCP_REQUESTING && !yiaddr))
+                    return 0;
 
-                if (options_valid && payload[236] == 0x63 && payload[237] == 0x82 &&
-                    payload[238] == 0x53 && payload[239] == 0x63 &&
-                    ((msg_type == 2 && wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING) ||
-                     (msg_type == 5 && dhcp_renewal_state(wip)) || msg_type == 6))
+                if ((msg_type == 2 && wip->dhcp_state == WIFI_IP_DHCP_DISCOVERING) ||
+                    (msg_type == 5 && dhcp_renewal_state(wip)) || msg_type == 6)
                     notify_dhcp(wip, msg_type, src_ip, yiaddr, payload_len);
 
-                if (msg_type == 6 && options_valid && dhcp_renewal_state(wip)) {
+                if (msg_type == 6 && dhcp_renewal_state(wip)) {
                     if (!tx_buf || !tx_len)
                         return 0;
                     *tx_len = dhcp_restart(wip, now_us, tx_buf, tx_cap);
@@ -882,7 +873,8 @@ int wifi_ip_rx_frame(struct wifi_ip *wip, const uint8_t *frame, uint32_t len, in
                     wip->dhcp_t0 = now_us;
                     dhcp_set_lease(wip, now_us, lease, t1, t2);
                     wip->igmp_t = now_us + 30000000;      /* (the join below; then every 30 s, wifi_ip_poll) */
-                    arp_cache_insert(wip, wip->dhcp_server_ip, frame + 10);
+                    /* FromDS Addr2 is the AP, Addr3 the sender on the distribution system. */
+                    arp_cache_insert(wip, wip->dhcp_server_ip, (frame[1] & 0x02u) ? frame + 16 : frame + 10);
 
                     if (wip->on_addr)
                         wip->on_addr(wip->ctx, wip->ip);

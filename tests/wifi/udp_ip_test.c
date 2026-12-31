@@ -137,6 +137,12 @@ static uint32_t dhcp_reply(uint8_t *f, const struct wifi_ip *ip, uint8_t type, u
     values[1] = t1;
     values[2] = t2;
     packet(f, WIFI_IP_DHCP_PORT_CLIENT, 240u);
+    /* FromDS: the AP relays the DHCP server's frame to the station. */
+    f[1] = 2u;
+    memcpy(f + 4, ip->mac, 6);
+    memcpy(f + 10, ip->bssid, 6);
+    memcpy(f + 16, "\x02\x08\x09\x0a\x0b\x0c", 6);
+    put16(f + 52, WIFI_IP_DHCP_PORT_SERVER);
     memset(body, 0, 240u);
     body[0] = 2u;
     body[1] = 1u;
@@ -205,11 +211,41 @@ static void require_renewal_request(const struct wifi_ip *ip, const uint8_t *tx,
     require_hostname(tx, tx_len);
 }
 
+static void test_bad_options(const struct wifi_ip *base)
+{
+    struct wifi_ip ip = *base, before;
+    uint8_t f[400], tx[WIFI_IP_DHCP_TX_LEN];
+    uint32_t length, tx_len = 0;
+    ip.ip = 0;
+    ip.dhcp_state = WIFI_IP_DHCP_DISCOVERING;
+    length = dhcp_reply(f, &ip, 2u, 0x0a000001u, 100u, 0, 0);
+    f[310] = 20; /* Lease exceeds remaining options after a valid message type. */
+    before = ip;
+    assert(wifi_ip_rx_frame(&ip, f, length, 0, tx, sizeof tx, &tx_len) == 0);
+    assert(!memcmp(&ip, &before, sizeof ip));
+
+    bind_lease(&ip, 1000000, 100u, 32u, 70u);
+    assert(wifi_ip_poll(&ip, 33000000, tx, sizeof tx) == 315u);
+    before = ip;
+    length = dhcp_reply(f, &ip, 5u, 0, 100u, 0, 0);
+    f[310] = 20;
+    assert(wifi_ip_rx_frame(&ip, f, length, 34000000, tx, sizeof tx, &tx_len) == 0);
+    assert(!memcmp(&ip, &before, sizeof ip));
+    f[310] = 3; /* Wrong width even though the TLV fits. */
+    f[314] = 255;
+    assert(wifi_ip_rx_frame(&ip, f, length, 34000000, tx, sizeof tx, &tx_len) == 0);
+    assert(!memcmp(&ip, &before, sizeof ip));
+    f[310] = 4;
+    f[315] = 0; /* Missing end marker. */
+    assert(wifi_ip_rx_frame(&ip, f, length, 34000000, tx, sizeof tx, &tx_len) == 0);
+    assert(!memcmp(&ip, &before, sizeof ip));
+}
+
 static void test_dhcp_lifecycle(const struct wifi_ip *base)
 {
     struct wifi_ip ip, saved;
     uint8_t f[400], tx[WIFI_IP_DHCP_TX_LEN];
-    static const uint8_t peer[6] = {7,8,9,10,11,12};
+    static const uint8_t peer[6] = {2,8,9,10,11,12};
     uint32_t tx_len = 0;
     uint32_t length;
 
@@ -222,7 +258,7 @@ static void test_dhcp_lifecycle(const struct wifi_ip *base)
     address_events = 0;
     bind_lease(&ip, 1000000, 100u, 32u, 70u);
     assert(ip.dhcp_t1_at == 33000000 && ip.dhcp_t2_at == 71000000 && ip.dhcp_expire_at == 101000000);
-    wifi_ip_arp_learn(&ip, ip.dhcp_server_ip, peer);
+    /* Let the ACK populate the cache, as on a real bridged network. */
     saved = ip;
     last_address = 0;
     address_events = 0;
@@ -529,6 +565,7 @@ int main(void)
     test_tx_capacity_guards(&ip);
     test_dhcp_events(&ip);
     test_dhcp_lifecycle(&ip);
+    test_bad_options(&ip);
     for (i = 0; i < 572; i++) {
         n = packet(f, 2055, 512);
         assert(wifi_ip_rx_frame(&ip, f, i, 0, 0, 0, 0) != 0);
